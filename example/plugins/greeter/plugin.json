@@ -1,1 +1,5 @@
-{ "id": "greeter", "version": "1.0.0", "permissions": ["storage", "network"] }
+{
+  "id": "greeter",
+  "version": "1.0.0",
+  "permissions": ["storage", "http:api.open-meteo.com"]
+}

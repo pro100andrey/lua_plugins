@@ -44,6 +44,7 @@ void main() {
   final errors = <String>[];
   final printed = <String>[];
   late PluginHost host;
+  var count = 0;
 
   PluginHost createHost(
     PluginWorker? worker, {
@@ -54,7 +55,6 @@ void main() {
     modules: [
       HostModule('secret', permission: 'secret', (_) => {'get': (_) => 42}),
       HostModule('util', (_) {
-        var count = 0;
         return {
           'count': (_) => ++count,
           'echo': (args) => args.firstOrNull,
@@ -80,6 +80,7 @@ void main() {
   setUp(() {
     errors.clear();
     printed.clear();
+    count = 0;
   });
   tearDown(() => host.dispose());
 

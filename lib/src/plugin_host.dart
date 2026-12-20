@@ -3,30 +3,21 @@ import 'dart:io';
 
 import 'package:watcher/watcher.dart';
 
+import 'host_module.dart';
 import 'lua_runtime.dart';
 import 'plugin_instance.dart';
 import 'plugin_source.dart';
+import 'rate_limit.dart';
 import 'worker_plugin.dart';
 
-/// A group of functions visible to plugins as `host.<name>`.
-class HostModule {
-  const HostModule(this.name, this.functions, {this.permission});
-
-  final String name;
-
-  /// Called once per plugin, so that state can be kept per plugin. The state
-  /// survives reloads and restarts of the plugin.
-  final Map<String, HostFunction> Function(PluginManifest plugin) functions;
-
-  /// What a plugin must declare and be granted; null means always available.
-  final String? permission;
-}
-
 class Plugin {
-  Plugin._(this._manifest, this._functions);
+  Plugin._(this._manifest);
 
   PluginManifest _manifest;
-  final HostModules _functions;
+
+  /// By module name; kept here so that a reload does not reset them.
+  final _limits = <String, TokenBucket>{};
+  final _printLimit = TokenBucket(const RateLimit(200, perSecond: 20));
   late PluginInstance _instance;
   Future<void> _lastReload = Future.value();
   StreamSubscription<void>? _watch;
@@ -125,10 +116,8 @@ class PluginHost {
       throw StateError('Plugin ${manifest.id} is already loaded');
     }
     try {
-      final plugin = Plugin._(manifest, {
-        for (final module in modules) module.name: module.functions(manifest),
-      });
-      plugin._instance = await _start(source, plugin._functions);
+      final plugin = Plugin._(manifest);
+      plugin._instance = await _start(source, plugin);
       return _plugins[manifest.id] = plugin;
     } finally {
       _loading.remove(manifest.id);
@@ -146,7 +135,7 @@ class PluginHost {
       );
     }
     final reload = plugin._lastReload.then((_) async {
-      final next = await _start(source, plugin._functions);
+      final next = await _start(source, plugin);
       if (_plugins[id] != plugin) {
         next.dispose();
         throw StateError('Plugin $id was unloaded');
@@ -175,18 +164,40 @@ class PluginHost {
     return results;
   }
 
-  void dispose() => _plugins.keys.toList().forEach(unload);
+  /// Unloads all plugins, then closes the modules. If some of them fail, for
+  /// example to save data, the first error is thrown at the end.
+  void dispose() {
+    _plugins.keys.toList().forEach(unload);
+    Object? failure;
+    for (final module in modules) {
+      try {
+        module.onDispose?.call();
+      } catch (e) {
+        failure ??= e;
+      }
+    }
+    if (failure != null) throw failure;
+  }
 
-  Future<PluginInstance> _start(PluginSource source, HostModules functions) {
+  Future<PluginInstance> _start(PluginSource source, Plugin plugin) {
     final manifest = source.manifest;
+    final context = PluginContext(manifest, {
+      for (final permission in manifest.permissions)
+        if (approve(manifest, permission)) permission,
+    });
     final allowed = {
       for (final module in modules)
-        module.name: _isAllowed(manifest, module.permission)
-            ? functions[module.name]!
-            : _denied(functions[module.name]!, module.permission!),
+        module.name: _functions(module, context, plugin),
     };
+    var isMuted = false;
     Object? print(List<Object?> args) {
-      onPrint(manifest, '${args.firstOrNull}');
+      if (plugin._printLimit.take()) {
+        isMuted = false;
+        onPrint(manifest, '${args.firstOrNull}');
+      } else if (!isMuted) {
+        isMuted = true;
+        onPrint(manifest, '(too much output, some is dropped)');
+      }
       return null;
     }
 
@@ -202,18 +213,41 @@ class PluginHost {
     };
   }
 
-  bool _isAllowed(PluginManifest manifest, String? permission) =>
-      permission == null ||
-      manifest.permissions.contains(permission) &&
-          approve(manifest, permission);
+  static Map<String, HostFunction> _functions(
+    HostModule module,
+    PluginContext context,
+    Plugin plugin,
+  ) {
+    final functions = module.functions(context);
+    final permission = module.permission;
+    if (permission != null && !context.has(permission)) {
+      return {
+        for (final name in functions.keys)
+          name: (_) => throw 'permission "$permission" is not granted',
+      };
+    }
+    final limit = module.rateLimit;
+    if (limit == null) return functions;
 
-  static Map<String, HostFunction> _denied(
-    Map<String, HostFunction> functions,
-    String permission,
-  ) => {
-    for (final name in functions.keys)
-      name: (_) => throw 'permission "$permission" is not granted',
-  };
+    final bucket = plugin._limits[module.name] ??= TokenBucket(limit);
+    void count() {
+      if (!bucket.take()) throw 'too many calls to host.${module.name}';
+    }
+
+    return {
+      for (final MapEntry(key: name, value: function) in functions.entries)
+        // The type tells whether a function is async, see [isAsync].
+        name: isAsync(function)
+            ? (args) async {
+                count();
+                return function(args);
+              }
+            : (args) {
+                count();
+                return function(args);
+              },
+    };
+  }
 
   static bool _denyAll(PluginManifest plugin, String permission) => false;
 

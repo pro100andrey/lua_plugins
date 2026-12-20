@@ -7,15 +7,14 @@ host.on("message", function(msg)
   local count = (host.storage.get(key) or 0) + 1
   host.storage.set(key, count)
 
-  local city = cities.parse(msg.text)
+  local city = msg.text:match("^!weather%s+(.+)$")
   if city then
-    -- Async on the Dart side, looks synchronous here.
-    local ok, weather = pcall(host.http.weather, city)
+    local ok, result = pcall(cities.temperature, city)
     if not ok then
-      print("request failed: " .. weather)
+      print("weather failed: " .. result)
       return { reply = "no data for " .. city }
     end
-    return { reply = ("%s: %d°C"):format(city, weather.temp) }
+    return { reply = ("%s: %.1f°C"):format(city, result) }
   end
 
   return { reply = ("hi, %s (message #%d)"):format(msg.user, count) }

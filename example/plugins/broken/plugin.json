@@ -1,1 +1,5 @@
-{ "id": "broken", "version": "0.0.1" }
+{
+  "id": "broken",
+  "version": "0.0.1",
+  "permissions": ["storage", "http:169.254.169.254", "http:evil.example"]
+}

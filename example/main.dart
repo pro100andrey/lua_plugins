@@ -7,34 +7,25 @@ import 'package:lua_plugins/lua_plugins.dart';
 ///
 /// With --watch the program keeps running and reloads edited plugins.
 Future<void> main(List<String> args) async {
+  // An application would ask the user here.
+  const approved = {'storage', 'http:api.open-meteo.com'};
+
   final host = PluginHost(
     worker: const PluginWorker('build/worker/bundle/bin/plugin_worker'),
-    limits: const PluginLimits(timeout: Duration(seconds: 2)),
     modules: [
-      HostModule('storage', permission: 'storage', (plugin) {
-        final data = <Object?, Object?>{};
-        return {
-          'get': (args) => data[args[0]],
-          'set': (args) {
-            data[args[0]] = args[1];
-            return null;
-          },
-        };
-      }),
-      HostModule(
-        'http',
-        permission: 'network',
-        (plugin) => {
-          'weather': (args) async {
-            await Future<void>.delayed(const Duration(milliseconds: 50));
-            if (args[0] == 'Atlantis') throw 'city not found';
-            return {'temp': 21};
-          },
-        },
-      ),
+      jsonModule(),
+      httpModule(),
+      storageModule('build/example_storage'),
     ],
-    approve: (plugin, permission) =>
-        {'storage', 'network'}.contains(permission),
+    approve: (plugin, permission) {
+      final isApproved = approved.contains(permission);
+      if (!isApproved) print('denied "$permission" to ${plugin.id}');
+      return isApproved;
+    },
+    onError: (plugin, event, error) => print(
+      '  [${plugin.manifest.id}] '
+      '${error is LuaException ? error.message : error}',
+    ),
   );
 
   final watch = args.contains('--watch');
@@ -45,7 +36,17 @@ Future<void> main(List<String> args) async {
 
   for (final text in ['hi', '!weather Berlin', '!weather Atlantis']) {
     print('> $text');
-    print(await host.emit('message', {'user': 'ann', 'text': text}));
+    print('  ${await host.emit('message', {'user': 'ann', 'text': text})}');
+  }
+  for (final name in [
+    'endless loop',
+    'stuck in C',
+    'steal cloud keys',
+    'fill the disk',
+    'flood',
+  ]) {
+    print('attack: $name');
+    await host.emit('attack', name);
   }
   if (!watch) host.dispose();
 }

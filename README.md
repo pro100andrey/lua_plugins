@@ -18,14 +18,21 @@ dart test
 Каталог с `plugin.json`, `main.lua` и любыми другими модулями:
 
 ```json
-{ "id": "greeter", "version": "1.0.0", "permissions": ["network"] }
+{
+  "id": "greeter",
+  "version": "1.0.0",
+  "permissions": ["storage", "http:api.example.com"]
+}
 ```
 
 ```lua
 local format = require("lib.format") -- lib/format.lua в каталоге плагина
 
 host.on("message", function(msg)
-  local weather = host.http.weather(msg.text) -- Future в Dart, обычный вызов здесь
+  -- Future в Dart, обычный вызов здесь.
+  local response = host.http.get("https://api.example.com/weather")
+  local weather = host.json.decode(response.body)
+  host.storage.set("last", weather.temp)
   return { reply = format.temperature(weather.temp) }
 end)
 ```
@@ -35,21 +42,70 @@ end)
 ```dart
 final host = PluginHost(
   worker: const PluginWorker('build/worker/bundle/bin/plugin_worker'),
-  modules: [
-    HostModule('http', permission: 'network', (plugin) => {
-      'weather': (args) async => fetchWeather(args[0] as String),
-    }),
-  ],
-  approve: (plugin, permission) => permission == 'network',
+  modules: [jsonModule(), httpModule(), storageModule('data/plugins')],
+  approve: (plugin, permission) => askUser(plugin.id, permission),
 );
 await host.loadDirectory('plugins/greeter', watch: true);
 final replies = await host.emit('message', {'text': 'Berlin'});
 ```
 
+`approve` вызывается отдельно для каждого права из манифеста и отвечает сразу,
+поэтому решения пользователя нужно получить заранее.
+
 Без `worker` плагины работают в процессе приложения. Это быстрее, но годится
 только для доверенного кода: такой плагин может повесить приложение.
 
 `LuaRuntime` можно использовать отдельно, без `PluginHost`.
+
+## API для плагинов
+
+Отказ приходит в Lua обычной ошибкой, её можно поймать через `pcall`.
+
+| Функция | Право |
+| --- | --- |
+| `host.on(event, handler)`, `host.id`, `host.version`, `print`, `require` | нет |
+| `host.json.encode(value)`, `host.json.decode(text)` | нет |
+| `host.storage.get(key)`, `.set(key, value)`, `.keys(prefix)`, `.usage()` | `storage` |
+| `host.http.get(url, headers)`, `.request{method, url, headers, body}` | `http:<хост>` |
+
+Ограничения по умолчанию, все настраиваются:
+
+| | `http` | `storage` |
+| --- | --- | --- |
+| Частота | 20 сразу, затем 2 в секунду | 200 сразу, затем 50 в секунду |
+| Объём | запрос 256 КиБ, ответ 1 МиБ после распаковки | 1 МиБ на плагин |
+| Время | 5 секунд на запрос | |
+
+- `http:api.example.com` даёт доступ ровно к этому хосту, без поддоменов. Другой
+  порт указывается явно: `http:api.example.com:8443`.
+- Разрешён только HTTPS. Адреса этого компьютера и локальной сети закрыты, даже
+  если на них указывает DNS одобренного хоста.
+- Редиректы не выполняются: плагин получает ответ 3xx и запрашивает новый адрес
+  сам, с той же проверкой.
+- `storage` пишет файл не чаще раза в полсекунды и при `host.dispose()`. Если
+  приложение упадёт, последние полсекунды изменений потеряются.
+- Лишний вывод `print` отбрасывается.
+
+Свой модуль:
+
+```dart
+HostModule(
+  'chat',
+  permission: 'chat',
+  rateLimit: const RateLimit(5, perSecond: 0.5),
+  (plugin) => {
+    'send': (args) async {
+      final text = args.firstOrNull;
+      if (text is! String || text.length > 1000) throw 'invalid message';
+      await chat.send(text, from: plugin.id);
+      return null;
+    },
+  },
+)
+```
+
+Функции создаются заново для каждой загруженной версии плагина. Состояние,
+которое должно пережить перезагрузку, держите снаружи, по `plugin.id`.
 
 ## Защита от посторонних плагинов
 
@@ -87,8 +143,10 @@ final replies = await host.emit('message', {'text': 'Berlin'});
 
 Что остаётся на стороне приложения:
 
-- **Функции хоста и есть граница доверия.** Проверяйте аргументы: типы, URL,
-  пути, размеры, частоту вызовов.
+- **Функции хоста и есть граница доверия.** В своих модулях проверяйте типы и
+  размеры аргументов и задавайте `rateLimit`.
+- `id` плагина ничем не подтверждён. Плагин с чужим `id` получит чужое
+  хранилище, поэтому при установке нужна проверка автора, например подпись.
 - Текст исключения из функции хоста виден плагину. Не кладите туда секреты.
 - Если взломан сам воркер, лимит памяти Lua его не удержит. Жёсткий предел
   задаётся снаружи, например через cgroups.
@@ -98,7 +156,7 @@ final replies = await host.emit('message', {'text': 'Berlin'});
 - `host.reload(id, source)` или `loadDirectory(..., watch: true)`.
 - Если новая версия не загрузилась, продолжает работать старая.
 - Уже начатые обработчики завершаются на старой версии.
-- Переменные Lua теряются. Состояние внутри `HostModule` сохраняется.
+- Переменные Lua теряются. Хранилище и счётчики частоты сохраняются.
 - `approve` вызывается заново: новая версия может попросить больше прав.
 
 ## Устройство
@@ -113,6 +171,8 @@ final replies = await host.emit('message', {'text': 'Berlin'});
 | `lib/src/worker_main.dart` | то же, сторона воркера |
 | `lib/src/wire.dart` | формат сообщений |
 | `lib/src/plugin_host.dart` | разрешения, события, перезагрузка |
+| `lib/src/host_module.dart`, `rate_limit.dart` | основа для модулей API |
+| `lib/src/api/` | модули `http`, `storage`, `json` |
 
 - Мост на C нужен потому, что `lua_error` делает `longjmp`, а он не должен
   проходить через кадры Dart.

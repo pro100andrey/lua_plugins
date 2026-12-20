@@ -29,10 +29,14 @@ class PluginManifest {
     throw FormatException('Invalid plugin.json', json);
   }
 
-  static final _validId = RegExp(r'^[a-zA-Z0-9_-]{1,64}$');
+  // Lower case only: ids name files, and some file systems ignore case.
+  static final _validId = RegExp(r'^[a-z0-9_-]{1,64}$');
 
   final String id;
   final String version;
+
+  /// Names that modules ask for, such as `storage`, or names with a scope,
+  /// such as `http:example.com`.
   final Set<String> permissions;
 }
 
