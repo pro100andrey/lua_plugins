@@ -1,0 +1,6 @@
+include: package:lints/recommended.yaml
+
+analyzer:
+  errors:
+    # Bindings keep the names of the C functions.
+    non_constant_identifier_names: ignore

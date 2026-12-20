@@ -1,0 +1,367 @@
+/* Support for the plugin worker process: blocking I/O, self-destruct timer
+   and the OS sandbox. */
+#define _GNU_SOURCE
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00 /* Windows 10 */
+#include <windows.h>
+
+#include <aclapi.h>
+#include <fcntl.h>
+#include <io.h>
+#include <sddl.h>
+#include <userenv.h>
+#include <wchar.h>
+#define LB_EXPORT __declspec(dllexport)
+#else
+#include <unistd.h>
+#define LB_EXPORT __attribute__((visibility("default")))
+#endif
+
+/* Reads exactly n bytes from stdin; returns 0 at end of input. */
+LB_EXPORT int lb_read(uint8_t *data, int64_t n) {
+#if defined(_WIN32)
+  _setmode(_fileno(stdin), _O_BINARY);
+#endif
+  return fread(data, 1, (size_t)n, stdin) == (size_t)n;
+}
+
+LB_EXPORT int lb_write(const uint8_t *data, int64_t n) {
+#if defined(_WIN32)
+  _setmode(_fileno(stdout), _O_BINARY);
+#endif
+  return fwrite(data, 1, (size_t)n, stdout) == (size_t)n && fflush(stdout) == 0;
+}
+
+#if defined(_WIN32)
+static VOID CALLBACK on_alarm(PVOID arg, BOOLEAN fired) {
+  (void)arg;
+  (void)fired;
+  TerminateProcess(GetCurrentProcess(), 14);
+}
+#endif
+
+/* Kills the process after `seconds`, even if it is stuck in C code and the
+   host is gone. 0 cancels. */
+LB_EXPORT void lb_alarm(int seconds) {
+#if defined(_WIN32)
+  static HANDLE timer;
+  if (timer) DeleteTimerQueueTimer(NULL, timer, NULL);
+  timer = NULL;
+  if (seconds > 0)
+    CreateTimerQueueTimer(&timer, NULL, on_alarm, NULL, (DWORD)seconds * 1000,
+                          0, WT_EXECUTEINTIMERTHREAD);
+#else
+  alarm((unsigned)seconds);
+#endif
+}
+
+/*
+ * lb_sandbox: leaves the process with its open descriptors, memory and
+ * threads, but without the user's files, network and new processes. Cannot be
+ * undone. Returns 1 on success, 0 if the sandbox is unavailable.
+ */
+
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
+#include <errno.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <sched.h>
+#include <stddef.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+
+#if defined(__x86_64__)
+#define THIS_ARCH AUDIT_ARCH_X86_64
+#else
+#define THIS_ARCH AUDIT_ARCH_AARCH64
+#endif
+
+#define LOAD(field) \
+  BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, field))
+#define RETURN(value) BPF_STMT(BPF_RET | BPF_K, (value))
+#define DENY(error) RETURN(SECCOMP_RET_ERRNO | (error))
+#define ALLOW(name)                                        \
+  BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_##name, 0, 1), \
+      RETURN(SECCOMP_RET_ALLOW)
+/* Allows the call only if the bit is set (or only if it is clear) in an
+   argument. Both architectures are little-endian: this is the low word. */
+#define ALLOW_IF_SET(name, arg, bit)                          \
+  BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_##name, 0, 4),     \
+      LOAD(args[arg]),                                        \
+      BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, (bit), 0, 1),      \
+      RETURN(SECCOMP_RET_ALLOW), DENY(EPERM)
+#define ALLOW_IF_CLEAR(name, arg, bit)                        \
+  BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_##name, 0, 4),     \
+      LOAD(args[arg]),                                        \
+      BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, (bit), 1, 0),      \
+      RETURN(SECCOMP_RET_ALLOW), DENY(EPERM)
+
+/* seccomp, for all threads. Also blocks signals and executable memory. */
+LB_EXPORT int lb_sandbox(void) {
+  struct sock_filter filter[] = {
+      LOAD(arch),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, THIS_ARCH, 1, 0),
+      RETURN(SECCOMP_RET_KILL_PROCESS),
+      LOAD(nr),
+
+      ALLOW(read), ALLOW(write), ALLOW(readv), ALLOW(writev), ALLOW(close),
+      ALLOW(fstat), ALLOW(lseek), ALLOW(fcntl), ALLOW(pipe2), ALLOW(ppoll),
+      ALLOW(epoll_create1), ALLOW(epoll_ctl), ALLOW(epoll_pwait),
+      ALLOW(eventfd2), ALLOW(timerfd_create), ALLOW(timerfd_settime),
+
+      ALLOW(munmap), ALLOW(mremap), ALLOW(madvise), ALLOW(brk),
+      ALLOW_IF_CLEAR(mmap, 2, PROT_EXEC),
+      ALLOW_IF_CLEAR(mprotect, 2, PROT_EXEC),
+
+      /* Threads only. clone3 keeps its flags in memory, where a filter cannot
+         see them; ENOSYS makes libc fall back to clone. */
+      ALLOW_IF_SET(clone, 0, CLONE_THREAD),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone3, 0, 1),
+      DENY(ENOSYS),
+      ALLOW(futex), ALLOW(set_robust_list), ALLOW(sched_yield),
+      ALLOW(sched_getaffinity), ALLOW(membarrier), ALLOW(getpid),
+      ALLOW(gettid), ALLOW(exit), ALLOW(exit_group),
+
+      ALLOW(rt_sigaction), ALLOW(rt_sigprocmask), ALLOW(rt_sigreturn),
+      ALLOW(sigaltstack), ALLOW(restart_syscall), ALLOW(setitimer),
+
+      ALLOW(clock_gettime), ALLOW(clock_getres), ALLOW(gettimeofday),
+      ALLOW(nanosleep), ALLOW(clock_nanosleep), ALLOW(getrandom),
+      ALLOW(getrusage),
+#ifdef __NR_rseq
+      ALLOW(rseq),
+#endif
+#ifdef __NR_alarm
+      ALLOW(alarm),
+#endif
+#ifdef __NR_epoll_wait
+      ALLOW(epoll_wait),
+#endif
+#ifdef __NR_poll
+      ALLOW(poll),
+#endif
+      DENY(EPERM),
+  };
+  struct sock_fprog program = {sizeof filter / sizeof *filter, filter};
+  if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return 0;
+  return syscall(__NR_seccomp, SECCOMP_SET_MODE_FILTER,
+                 SECCOMP_FILTER_FLAG_TSYNC, &program) == 0;
+}
+
+#elif defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#include <sandbox.h>
+
+/* Deprecated since 10.8 without a replacement for command line programs. */
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+
+LB_EXPORT int lb_sandbox(void) {
+  char *error = NULL;
+  if (sandbox_init(kSBXProfilePureComputation, SANDBOX_NAMED, &error) == 0)
+    return 1;
+  sandbox_free_error(error);
+  return 0;
+}
+#else
+LB_EXPORT int lb_sandbox(void) { return 0; }
+#endif
+
+#elif defined(_WIN32)
+/*
+ * A Windows process cannot enter an AppContainer, only be created in one. So
+ * the worker starts itself again inside, passes on its standard handles and
+ * waits. Killing the outer process closes the job, which kills the inner one.
+ */
+
+static int has_no_capabilities(HANDLE token) {
+  DWORD size = 0;
+  int result = 0;
+  GetTokenInformation(token, TokenCapabilities, NULL, 0, &size);
+  TOKEN_GROUPS *groups = malloc(size);
+  if (groups &&
+      GetTokenInformation(token, TokenCapabilities, groups, size, &size))
+    result = groups->GroupCount == 0;
+  free(groups);
+  return result;
+}
+
+/* Returns 1 inside an empty AppContainer, 0 outside of any and -1 in someone
+   else's, which may allow more. */
+static int container_state(void) {
+  HANDLE token;
+  DWORD inside = 0, size = 0;
+  int state = -1;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return -1;
+  if (GetTokenInformation(token, TokenIsAppContainer, &inside, sizeof inside,
+                          &size))
+    state = !inside ? 0 : has_no_capabilities(token) ? 1 : -1;
+  CloseHandle(token);
+  return state;
+}
+
+/* Lets AppContainers read the directory of the worker, as they already can in
+   Program Files. Does nothing if they have access. */
+static int allow_reading(wchar_t *directory) {
+  const DWORD access = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+  PSID packages = NULL; /* ALL APPLICATION PACKAGES */
+  PACL old = NULL, updated = NULL;
+  PSECURITY_DESCRIPTOR descriptor = NULL;
+  int ok = 0;
+  if (!ConvertStringSidToSidW(L"S-1-15-2-1", &packages)) return 0;
+  if (GetNamedSecurityInfoW(directory, SE_FILE_OBJECT,
+                            DACL_SECURITY_INFORMATION, NULL, NULL, &old, NULL,
+                            &descriptor) == ERROR_SUCCESS) {
+    for (DWORD i = 0; old && !ok && i < old->AceCount; i++) {
+      ACCESS_ALLOWED_ACE *ace;
+      if (GetAce(old, i, (void **)&ace) &&
+          ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
+          (ace->Mask & access) == access &&
+          EqualSid((PSID)&ace->SidStart, packages))
+        ok = 1;
+    }
+    if (!ok) {
+      EXPLICIT_ACCESS_W entry = {0};
+      entry.grfAccessPermissions = access;
+      entry.grfAccessMode = GRANT_ACCESS;
+      entry.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+      entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+      entry.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+      entry.Trustee.ptstrName = (LPWSTR)packages;
+      ok = SetEntriesInAclW(1, &entry, old, &updated) == ERROR_SUCCESS &&
+           SetNamedSecurityInfoW(directory, SE_FILE_OBJECT,
+                                 DACL_SECURITY_INFORMATION, NULL, NULL,
+                                 updated, NULL) == ERROR_SUCCESS;
+    }
+  }
+  LocalFree(updated);
+  LocalFree(descriptor);
+  LocalFree(packages);
+  return ok;
+}
+
+/* Finds <bundle> in <bundle>/bin/worker.exe. Other layouts are refused, so
+   that access is never granted to some unrelated large directory. */
+static int bundle_directory(const wchar_t *executable, wchar_t *directory) {
+  wcscpy(directory, executable);
+  wchar_t *slash = wcsrchr(directory, L'\\');
+  if (!slash) return 0;
+  *slash = 0;
+  slash = wcsrchr(directory, L'\\');
+  if (!slash || _wcsicmp(slash + 1, L"bin") != 0) return 0;
+  *slash = 0;
+  return 1;
+}
+
+/* Every worker gets a container of its own, so that they cannot touch each
+   other. No profile is created: there is nothing to clean up. */
+static PSID new_container(void) {
+  wchar_t name[64];
+  LARGE_INTEGER ticks;
+  PSID sid = NULL;
+  QueryPerformanceCounter(&ticks);
+  swprintf(name, 64, L"lua_plugins.%lu.%llx",
+           (unsigned long)GetCurrentProcessId(),
+           (unsigned long long)ticks.QuadPart);
+  if (FAILED(DeriveAppContainerSidFromAppContainerName(name, &sid)))
+    return NULL;
+  return sid;
+}
+
+static HANDLE new_job(void) {
+  HANDLE job = CreateJobObjectW(NULL, NULL);
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
+  limits.BasicLimitInformation.LimitFlags =
+      JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS |
+      JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+  limits.BasicLimitInformation.ActiveProcessLimit = 1;
+  if (job && !SetInformationJobObject(job, JobObjectExtendedLimitInformation,
+                                      &limits, sizeof limits)) {
+    CloseHandle(job);
+    job = NULL;
+  }
+  return job;
+}
+
+/* Returns only on failure. */
+static void run_in_container(void) {
+  static wchar_t executable[32768], directory[32768];
+  DWORD length = GetModuleFileNameW(NULL, executable, 32768);
+  if (length == 0 || length >= 32768) return;
+  if (!bundle_directory(executable, directory)) return;
+  if (!allow_reading(directory)) return;
+
+  HANDLE job = new_job();
+  SECURITY_CAPABILITIES container = {0};
+  container.AppContainerSid = new_container();
+  if (!job || !container.AppContainerSid) return;
+
+  STARTUPINFOEXW startup = {0};
+  startup.StartupInfo.cb = sizeof startup;
+  startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+  HANDLE handles[3] = {GetStdHandle(STD_INPUT_HANDLE),
+                       GetStdHandle(STD_OUTPUT_HANDLE),
+                       GetStdHandle(STD_ERROR_HANDLE)};
+  startup.StartupInfo.hStdInput = handles[0];
+  startup.StartupInfo.hStdOutput = handles[1];
+  startup.StartupInfo.hStdError = handles[2];
+  for (int i = 0; i < 3; i++)
+    if (!SetHandleInformation(handles[i], HANDLE_FLAG_INHERIT,
+                              HANDLE_FLAG_INHERIT))
+      return;
+
+  DWORD child_policy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
+  SIZE_T size = 0;
+  InitializeProcThreadAttributeList(NULL, 3, 0, &size);
+  startup.lpAttributeList = malloc(size);
+  if (!startup.lpAttributeList ||
+      !InitializeProcThreadAttributeList(startup.lpAttributeList, 3, 0,
+                                         &size) ||
+      !UpdateProcThreadAttribute(startup.lpAttributeList, 0,
+                                 PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+                                 &container, sizeof container, NULL, NULL) ||
+      !UpdateProcThreadAttribute(startup.lpAttributeList, 0,
+                                 PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles,
+                                 sizeof handles, NULL, NULL) ||
+      !UpdateProcThreadAttribute(startup.lpAttributeList, 0,
+                                 PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
+                                 &child_policy, sizeof child_policy, NULL,
+                                 NULL))
+    return;
+
+  wchar_t *command = _wcsdup(GetCommandLineW());
+  PROCESS_INFORMATION process;
+  if (!command ||
+      !CreateProcessW(executable, command, NULL, NULL, TRUE,
+                      EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED |
+                          DETACHED_PROCESS,
+                      NULL, NULL, &startup.StartupInfo, &process))
+    return;
+  if (!AssignProcessToJobObject(job, process.hProcess)) {
+    TerminateProcess(process.hProcess, 1);
+    return;
+  }
+  DWORD code = 1;
+  ResumeThread(process.hThread);
+  WaitForSingleObject(process.hProcess, INFINITE);
+  GetExitCodeProcess(process.hProcess, &code);
+  TerminateProcess(GetCurrentProcess(), code);
+}
+
+LB_EXPORT int lb_sandbox(void) {
+  int state = container_state();
+  if (state == 0) run_in_container();
+  return state == 1;
+}
+
+#else
+LB_EXPORT int lb_sandbox(void) { return 0; }
+#endif
