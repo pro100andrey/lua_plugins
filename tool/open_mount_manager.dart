@@ -89,15 +89,7 @@ void main(List<String> args) {
     nullptr,
   );
   if (device.address == -1) _fail('open the mount manager');
-  final size = calloc<Uint32>();
-  _getSecurity(device, _dacl, nullptr, 0, size);
-  final old = calloc<Uint8>(size.value).cast<Void>();
-  final text = calloc<Pointer<Utf16>>();
-  if (_getSecurity(device, _dacl, old, size.value, size) == 0 ||
-      _toText(old, 1, _dacl, text, nullptr) == 0) {
-    _fail('read its rights');
-  }
-  final before = text.value.toDartString();
+  final before = _rights(device);
   stdout.writeln('before: $before');
   if (args.contains('--show')) return;
 
@@ -112,7 +104,19 @@ void main(List<String> args) {
       _setSecurity(device, _dacl, updated.value) == 0) {
     _fail('change its rights');
   }
-  stdout.writeln('after:  $after');
+  stdout.writeln('after:  ${_rights(device)}');
+}
+
+String _rights(_Handle device) {
+  final size = calloc<Uint32>();
+  _getSecurity(device, _dacl, nullptr, 0, size);
+  final descriptor = calloc<Uint8>(size.value).cast<Void>();
+  final text = calloc<Pointer<Utf16>>();
+  if (_getSecurity(device, _dacl, descriptor, size.value, size) == 0 ||
+      _toText(descriptor, 1, _dacl, text, nullptr) == 0) {
+    _fail('read its rights');
+  }
+  return text.value.toDartString();
 }
 
 Never _fail(String what) {

@@ -11,8 +11,9 @@ import 'package:test/test.dart';
 import 'support.dart';
 
 void main() {
+  setUpAll(() => build('test/own_program.dart', 'build/own'));
+
   test('no worker starts, and the error says why', () async {
-    await build('test/own_program.dart', 'build/own');
     final result = await Process.run(
       'build/own/bundle/bin/own_program.exe',
       const [],

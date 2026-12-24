@@ -73,10 +73,12 @@ path. The rest of the application is not affected.
 
 This was seen on the machines of GitHub, with Windows Server 2025. Users of
 other programs report it for Windows 11 24H2 and 25H2
-([microsoft/mxc#1464](https://github.com/microsoft/mxc/issues/1464)). Build
-26300 of Windows 11 does not have it. An application cannot get around it: the
-question is asked before any code of the worker runs. Dart knows of it:
-[dart-lang/sdk#65331](https://github.com/dart-lang/sdk/issues/65331).
+([microsoft/mxc#1464](https://github.com/microsoft/mxc/issues/1464)) and for
+Windows 10
+([wasmtime#15774](https://github.com/bytecodealliance/wasmtime/issues/15774)).
+Build 26300 of Windows 11 does not have it. An application cannot get around it:
+the question is asked before any code of the worker runs. It is reported to Dart
+as [dart-lang/sdk#65331](https://github.com/dart-lang/sdk/issues/65331).
 
 For a machine that runs tests, an administrator can open the mount manager until
 Windows restarts:
@@ -85,9 +87,10 @@ Windows restarts:
 dart run tool/open_mount_manager.dart
 ```
 
-That gives every AppContainer the right to ask which drive a volume is, as build
-26300 does. It changes the whole system, so an application should not do it to
-its users.
+Do it before the first worker is started: on the machines of GitHub it did not
+help after one had been refused, for a reason we do not know. It gives every
+AppContainer the right to ask which drive a volume is, as build 26300 does. It
+changes the whole system, so an application should not do it to its users.
 
 ## The module `http`
 
