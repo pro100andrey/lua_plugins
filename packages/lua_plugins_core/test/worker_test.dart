@@ -35,16 +35,14 @@ void main() {
   WorkerPlugin? running;
 
   // Compiled once: from its source each start would take seconds of the limit.
-  late final Directory dir;
-  late final fake = '${dir.path}/fake_worker.exe';
+  const fake = 'build/fake_worker.exe';
   setUpAll(() async {
-    dir = await Directory.systemTemp.createTemp('fake_worker');
+    await Directory('build').create();
     final built = await Process.run(Platform.resolvedExecutable, [
       'compile', 'exe', 'test/fake_worker.dart', '-o', fake, //
     ]);
     expect(built.exitCode, 0, reason: '${built.stdout}${built.stderr}');
   });
-  tearDownAll(() => dir.delete(recursive: true));
 
   Future<WorkerPlugin> start(
     List<String> misbehaviour, {
