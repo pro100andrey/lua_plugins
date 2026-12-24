@@ -347,7 +347,12 @@ void main() {
         expect(killed, -9);
       }
       final (sandboxed, spared) = await probe('sandboxed');
-      expect(sandboxed, 'worked:');
+      // After that line Dart on Windows complains that it got no pipe for the
+      // program it was to run.
+      expect(
+        Platform.isWindows ? sandboxed.split('\n').first.trim() : sandboxed,
+        'worked:',
+      );
       if (Platform.isLinux) expect(spared, 0);
     });
 

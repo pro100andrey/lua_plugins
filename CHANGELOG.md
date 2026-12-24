@@ -9,8 +9,8 @@ First release.
   reloads them as their files change. A failure in one plugin does not affect
   the others.
 - With `PluginWorker` each plugin runs in a process of its own, confined with
-  seccomp on Linux, an AppContainer on Windows, and Seatbelt on macOS. Only the
-  one of Linux x64 is tested.
+  seccomp on Linux, an AppContainer on Windows, and Seatbelt on macOS. Those of
+  Linux x64 and Windows 11 x64 are tested.
 - Permissions that the application approves, limits of memory, instructions,
   time, timers, and handlers, and a limit of calls for each module.
 - Timers, globs on event names, and sleep: a plugin with nothing to do has no

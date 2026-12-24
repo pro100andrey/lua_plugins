@@ -449,6 +449,10 @@ static void run_in_container(void) {
   ResumeThread(process.hThread);
   WaitForSingleObject(process.hProcess, INFINITE);
   GetExitCodeProcess(process.hProcess, &code);
+  /* The windows of a service or of ssh are closed to containers, and the
+     libraries of the system do not load without them. */
+  if (code == 0xC0000142 /* STATUS_DLL_INIT_FAILED */)
+    fputs("the sandbox needs the session of a user, with a desktop\n", stderr);
   TerminateProcess(GetCurrentProcess(), code);
 }
 

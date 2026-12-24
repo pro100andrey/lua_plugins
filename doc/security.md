@@ -9,7 +9,7 @@ over stdin and stdout, and is not trusted by it.
 | a call stuck inside a C function of Lua | `limits.timeout`, then the process is killed |
 | memory | the limit of Lua memory |
 | a hole in Lua itself | the sandbox of the system: no files of the user, no network, no programs |
-| descriptors the application left open | the worker closes them before the sandbox (Linux) |
+| descriptors the application left open | closed before the sandbox (Linux), not inherited (Windows) |
 | secrets in the environment | the worker starts with an empty one |
 | forged messages of a worker | the protocol is checked, who breaks it is killed |
 | a worker that sends and does not read | what waits for it is bounded at 64 MiB |
@@ -28,19 +28,23 @@ over stdin and stdout, and is not trusted by it.
 | --- | --- | --- |
 | Linux x64 | seccomp | by tests |
 | Linux arm64 | seccomp | not run |
-| Windows 10 and later | AppContainer and a job object | not run |
+| Windows 11 x64 | AppContainer and a job object | by tests |
+| Windows 10 | the same | not run |
 | macOS | Seatbelt (`sandbox_init`) | not run |
 
 **Do not rely on the sandbox of a system where `dart test` has not passed.** The
 test `the sandbox blocks what a hijacked worker would try` really tries what is
 forbidden: files, `/proc`, the network and sockets, programs, signals (by
 `fcntl` too), `ptrace`, `io_uring`, `memfd`, `prctl`, namespaces, executable
-memory, and inherited descriptors. Descriptors are closed on Linux alone.
+memory, and inherited descriptors. What is tried on Windows is files, the
+network, and programs.
 
 On Windows:
 
 - The worker starts itself again in an AppContainer, so a plugin has two
-  processes.
+  processes. The container has no profile, so nothing of it stays behind.
+- It needs the session of a user, with a desktop. A host that runs as a service
+  or was started over ssh cannot start workers: they fail and say so.
 - The first start lets the group ALL APPLICATION PACKAGES read the directory of
   the worker. In Program Files it may read it anyway. Keep no secrets there.
 - Files open to that group, such as those of the system, can still be read.

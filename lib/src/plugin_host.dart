@@ -120,7 +120,7 @@ class Plugin {
             return _run = run;
           },
           onError: (Object e, StackTrace s) {
-            _countCrash('$e');
+            _countCrash(e is LuaException ? e.message : '$e');
             Error.throwWithStackTrace(e, s);
           },
         )

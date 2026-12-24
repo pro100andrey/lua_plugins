@@ -683,7 +683,7 @@ void main() {
         await host.emitTo('p', 'e');
       }
       expect(host.plugins.single.state, PluginState.disabled);
-      expect(bench.failed.single, contains('no'));
+      expect(bench.failed.single, 'p: p/main.lua:1: no');
     });
 
     test('are not sleeping or reloading', () async {
