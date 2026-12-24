@@ -29,6 +29,12 @@ const hostAwait = -2;
 
 // Bridge.
 
+@Native<Int Function()>()
+external int lb_abi();
+
+@Native<Void Function(L)>(isLeaf: true)
+external void lb_push_await_marker(L state);
+
 @Native<L Function(Int64, Pointer<NativeFunction<HostCallback>>)>()
 external L lb_new(int memoryLimit, Pointer<NativeFunction<HostCallback>> cb);
 

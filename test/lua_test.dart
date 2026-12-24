@@ -156,10 +156,6 @@ void main() {
     test('are refused where Lua cannot suspend', () async {
       expect(() => lua.compile('sleep(1)').callSync(), luaError('synchronous'));
       await expectLater(
-        lua.run('coroutine.wrap(function() sleep(1) end)()'),
-        luaError('plugin coroutine'),
-      );
-      await expectLater(
         lua.run('("x"):gsub("x", function() sleep(1) end)'),
         luaError('C boundary'),
       );

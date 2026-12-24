@@ -98,13 +98,22 @@ static int finish_await(lua_State *L, int status, lua_KContext ctx) {
   return 1;
 }
 
+LB_EXPORT void lb_push_await_marker(lua_State *L) {
+  static const char marker;
+  lua_pushlightuserdata(L, (void *)&marker);
+}
+
 static int call_host(lua_State *L) {
   lb_host *h = host_of(L);
   int enforce = h->enforce;
   h->enforce = 0;
   int n = h->callback(L, (int)lua_tointeger(L, lua_upvalueindex(1)));
   h->enforce = enforce;
-  if (n == HOST_AWAIT) return lua_yieldk(L, 0, 0, finish_await);
+  if (n == HOST_AWAIT) {
+    /* The marker tells the prelude that this yield is not the plugin's. */
+    lb_push_await_marker(L);
+    return lua_yieldk(L, 1, 0, finish_await);
+  }
   if (n < 0) return raise_host_error(L);
   return n;
 }
@@ -172,6 +181,10 @@ LB_EXPORT lua_State *lb_new(int64_t memory_limit, lb_callback callback) {
   }
   return L;
 }
+
+/* Changes with the functions the bindings call: a way to ask whether the
+   library is there at all. */
+LB_EXPORT int lb_abi(void) { return 1; }
 
 LB_EXPORT void lb_close(lua_State *L) {
   lb_host *h = host_of(L);
