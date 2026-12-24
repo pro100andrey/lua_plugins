@@ -8,13 +8,8 @@ import 'plugin_instance.dart';
 import 'plugin_source.dart';
 import 'wire.dart';
 
-/// How to start a worker process.
-///
-/// Either a program of its own, which has a `main` that calls
-/// `runPluginWorker` and is built with
-/// `dart build cli --target bin/plugin_worker.dart`, or the program of the
-/// application with [arguments] on which it calls `runPluginWorker`. The first
-/// takes less memory.
+/// How to start a worker process: the program that
+/// `dart run lua_plugins:build_worker <file>` builds.
 class PluginWorker {
   /// Starts [executable] with [arguments] for each plugin.
   const PluginWorker(
@@ -23,9 +18,8 @@ class PluginWorker {
     this.allowWithoutOsSandbox = false,
   });
 
-  /// On Windows `.exe` may be left out. There the worker must stay in the
-  /// `bin` directory of its bundle; the first start lets AppContainers read
-  /// that bundle.
+  /// The program. On Windows `.exe` may be left out, and the first start lets
+  /// AppContainers read the file.
   final String executable;
 
   /// What the program is started with.
@@ -82,6 +76,8 @@ class WorkerPlugin implements PluginInstance {
         environment: {
           if (Platform.isWindows)
             'SystemRoot': Platform.environment['SystemRoot'] ?? '',
+          // For `os.date`; it says no more than the clock does.
+          'TZ': ?Platform.environment['TZ'],
         },
         includeParentEnvironment: false,
       );
@@ -163,6 +159,7 @@ class WorkerPlugin implements PluginInstance {
   final _crashed = Completer<PluginCrash>.sync();
   var _dead = false;
   var _nextRequest = 0;
+  var _memoryUsed = 0;
 
   // The worker answers every message with exactly one: a call or a result. So
   // it runs while it owes an answer, unless it waits for a synchronous call.
@@ -183,6 +180,9 @@ class WorkerPlugin implements PluginInstance {
 
   /// The id of the process.
   int get pid => _process.pid;
+
+  @override
+  int get memoryUsed => _memoryUsed;
 
   @override
   Future<PluginCrash> get crashed => _crashed.future;
@@ -226,7 +226,9 @@ class WorkerPlugin implements PluginInstance {
     try {
       frame = encodeFrame(message(id));
     } on ArgumentError catch (e) {
-      return Future.error(LuaException('cannot send to the plugin: $e'));
+      return Future.error(
+        LuaException('cannot send to the plugin: ${errorText(e)}'),
+      );
     }
     final done = Completer<EmitResult>();
     _requests[id] = (done: done, asked: asked);
@@ -301,7 +303,13 @@ class WorkerPlugin implements PluginInstance {
     _watchdog?.cancel();
     _watchdog = null;
     switch (message) {
-      case [msgResult, final int id, final value, final List<Object?> errors]
+      case [
+            msgResult,
+            final int id,
+            final value,
+            final List<Object?> errors,
+            final int memory,
+          ]
           when _requests.containsKey(id):
         final result = (
           value: value,
@@ -313,6 +321,7 @@ class WorkerPlugin implements PluginInstance {
                 throw const FormatException('Invalid error'),
           ],
         );
+        _memoryUsed = memory;
         _requests.remove(id)!.done.complete(result);
       case [
         msgCall,
@@ -381,7 +390,7 @@ class WorkerPlugin implements PluginInstance {
 
   static Uint8List _failure(int id, Object error) {
     // The text may echo arguments of any size; the frame must fit.
-    final text = error is LuaException ? error.message : '$error';
+    final text = errorText(error);
     final length = text.length < 4000 ? text.length : 4000;
     return encodeFrame([msgReply, id, false, text.substring(0, length)]);
   }

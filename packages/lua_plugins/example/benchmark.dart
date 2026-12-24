@@ -40,10 +40,7 @@ Future<void> main() async {
   final source = PluginSource(PluginManifest(id: 'bench', version: '1'), {
     'main': 'host.on("e", function(x) return host.util.get(x) end)',
   });
-  for (final worker in [
-    null,
-    const PluginWorker('build/worker/bundle/bin/plugin_worker'),
-  ]) {
+  for (final worker in [null, const PluginWorker('build/plugin_worker')]) {
     final host = PluginHost(
       worker: worker,
       modules: [

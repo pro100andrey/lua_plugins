@@ -17,34 +17,12 @@
 
 #include "lauxlib.h"
 #include "lua.h"
+#include "lua_bridge.h"
 #include "lualib.h"
-
-#if defined(_WIN32)
-#define LB_EXPORT __declspec(dllexport)
-#else
-#define LB_EXPORT __attribute__((visibility("default")))
-#endif
-
-#define HOOK_STEP 1000
 
 /* Return codes of the Dart callback. */
 #define HOST_ERROR (-1) /* error value is on top of the stack */
 #define HOST_AWAIT (-2) /* suspend; resumed later with (ok, value) */
-
-typedef int (*lb_callback)(lua_State *L, int id);
-
-typedef struct {
-  size_t used;
-  size_t limit;
-  int enforce; /* nonzero while Lua code is running */
-  int64_t budget; /* VM instructions left */
-  lb_callback callback;
-} lb_host;
-
-/* The extra space is copied from the main thread to every new thread. */
-static lb_host *host_of(lua_State *L) {
-  return *(lb_host **)lua_getextraspace(L);
-}
 
 static void *limited_alloc(void *ud, void *ptr, size_t osize, size_t nsize) {
   lb_host *h = ud;
@@ -61,18 +39,17 @@ static void *limited_alloc(void *ud, void *ptr, size_t osize, size_t nsize) {
   return p;
 }
 
+/* Set when the budget is spent. It fires on every instruction, so that pcall in
+   a loop cannot swallow the error and go on. */
 static void budget_hook(lua_State *L, lua_Debug *ar) {
   (void)ar;
-  lb_host *h = host_of(L);
-  int step = lua_gethookcount(L);
-  h->budget -= step;
-  if (h->budget <= 0) {
-    /* Fire on every instruction from now on, so that pcall in a loop
-       cannot swallow the error and go on. */
-    if (step != 1) lua_sethook(L, budget_hook, LUA_MASKCOUNT, 1);
-    luaL_error(L, "instruction limit exceeded");
-  }
-  if (step != HOOK_STEP) lua_sethook(L, budget_hook, LUA_MASKCOUNT, HOOK_STEP);
+  if (lb_host_of(L)->budget <= 0) luaL_error(L, "instruction limit exceeded");
+  /* A coroutine that goes on in a later call, which has a budget of its own. */
+  lua_sethook(L, NULL, 0, 0);
+}
+
+void lb_exhausted(lua_State *L) {
+  lua_sethook(L, budget_hook, LUA_MASKCOUNT, 1);
 }
 
 static int on_panic(lua_State *L) {
@@ -82,7 +59,7 @@ static int on_panic(lua_State *L) {
 }
 
 /* Raises the value on top of the stack, adding "file:line:" to strings. */
-static int raise_host_error(lua_State *L) {
+int lb_raise(lua_State *L) {
   if (lua_type(L, -1) == LUA_TSTRING) {
     luaL_where(L, 1);
     lua_insert(L, -2);
@@ -94,27 +71,30 @@ static int raise_host_error(lua_State *L) {
 static int finish_await(lua_State *L, int status, lua_KContext ctx) {
   (void)status;
   (void)ctx;
-  if (!lua_toboolean(L, -2)) return raise_host_error(L);
+  if (!lua_toboolean(L, -2)) return lb_raise(L);
   return 1;
 }
 
-LB_EXPORT void lb_push_await_marker(lua_State *L) {
-  static const char marker;
-  lua_pushlightuserdata(L, (void *)&marker);
+static const char await_marker;
+
+LB_EXPORT int lb_can_wait(lua_State *L) {
+  return lua_isyieldable(L) && lb_host_of(L)->barriers == 0;
+}
+
+int lb_wait(lua_State *L) {
+  /* The marker tells the coroutines that this yield is not the plugin's. */
+  lua_pushlightuserdata(L, (void *)&await_marker);
+  return lua_yieldk(L, 1, 0, finish_await);
 }
 
 static int call_host(lua_State *L) {
-  lb_host *h = host_of(L);
+  lb_host *h = lb_host_of(L);
   int enforce = h->enforce;
   h->enforce = 0;
   int n = h->callback(L, (int)lua_tointeger(L, lua_upvalueindex(1)));
   h->enforce = enforce;
-  if (n == HOST_AWAIT) {
-    /* The marker tells the prelude that this yield is not the plugin's. */
-    lb_push_await_marker(L);
-    return lua_yieldk(L, 1, 0, finish_await);
-  }
-  if (n < 0) return raise_host_error(L);
+  if (n == HOST_AWAIT) return lb_wait(L);
+  if (n < 0) return lb_raise(L);
   return n;
 }
 
@@ -136,6 +116,130 @@ static void remove_field(lua_State *L, const char *table, const char *field) {
   lua_pop(L, 1);
 }
 
+/* Told of a coroutine that is resumed where nothing can wait. */
+static int count_barrier(lua_State *L) {
+  lb_host_of(L)->barriers += (int)lua_tointeger(L, 1);
+  return 0;
+}
+
+/* Keeps a yield for a host call going up through the coroutines of a plugin:
+   without this it would end at the first `coroutine.resume` of its own. */
+static const char coroutines[] =
+    "local HOST, barrier = ...\n"
+    "local create, resume, status, close, yield, isyieldable =\n"
+    "  coroutine.create, coroutine.resume, coroutine.status, coroutine.close,\n"
+    "  coroutine.yield, coroutine.isyieldable\n"
+    "local error, type = error, type\n"
+    "local waiting = setmetatable({}, { __mode = 'k' })\n"
+    "local BUSY = 'cannot resume a coroutine that waits for the host'\n"
+    "\n"
+    "local function pass(co, ok, ...)\n"
+    "  if ok and (...) == HOST then\n"
+    "    waiting[co] = true\n"
+    "    local answered, value = yield(HOST)\n"
+    "    waiting[co] = nil\n"
+    "    return pass(co, resume(co, answered, value))\n"
+    "  end\n"
+    "  return ok, ...\n"
+    "end\n"
+    "\n"
+    "local function leave(...)\n"
+    "  barrier(-1)\n"
+    "  return ...\n"
+    "end\n"
+    "\n"
+    "local function step(co, ...)\n"
+    "  if waiting[co] then return false, BUSY end\n"
+    "  if isyieldable() then return pass(co, resume(co, ...)) end\n"
+    "  -- Below gsub or sort nothing can wait: the call to the host is refused.\n"
+    "  barrier(1)\n"
+    "  return leave(resume(co, ...))\n"
+    "end\n"
+    "\n"
+    "local function unwrap(co, ok, ...)\n"
+    "  if ok then return ... end\n"
+    "  if status(co) == 'dead' then close(co) end\n"
+    "  error((...), 0)\n"
+    "end\n"
+    "\n"
+    "coroutine.resume = step\n"
+    "\n"
+    "function coroutine.wrap(f)\n"
+    "  if type(f) ~= 'function' then error('function expected', 2) end\n"
+    "  local co = create(f)\n"
+    "  return function(...) return unwrap(co, step(co, ...)) end\n"
+    "end\n"
+    "\n"
+    "function coroutine.status(co)\n"
+    "  if waiting[co] then return 'normal' end\n"
+    "  return status(co)\n"
+    "end\n"
+    "\n"
+    "function coroutine.close(co)\n"
+    "  if waiting[co] then error(BUSY, 2) end\n"
+    "  return close(co)\n"
+    "end\n";
+
+/* Called with two functions: one gives the compiled module of a name, or a text
+   that says why there is none; the other writes a text. */
+static const char plugin_prelude[] =
+    "local compile, write = ...\n"
+    "local concat, pack, tostring, type =\n"
+    "  table.concat, table.pack, tostring, type\n"
+    "local error, pcall = error, pcall\n"
+    "\n"
+    "function print(...)\n"
+    "  local values = pack(...)\n"
+    "  for i = 1, values.n do values[i] = tostring(values[i]) end\n"
+    "  write(concat(values, '\\t'))\n"
+    "end\n"
+    "\n"
+    "local loaded, loading = {}, {}\n"
+    "\n"
+    "function require(name)\n"
+    "  if type(name) ~= 'string' then\n"
+    "    error('the name of a module is a string', 2)\n"
+    "  end\n"
+    "  local value = loaded[name]\n"
+    "  if value == loading then\n"
+    "    error(\"circular require of '\" .. name .. \"'\", 2)\n"
+    "  elseif value == nil then\n"
+    "    local chunk = compile(name)\n"
+    "    if type(chunk) == 'string' then error(chunk, 2) end\n"
+    "    loaded[name] = loading\n"
+    "    local ok, result = pcall(chunk, name)\n"
+    "    if not ok then\n"
+    "      loaded[name] = nil\n"
+    "      error(result, 0)\n"
+    "    end\n"
+    "    if result == nil then result = true end\n"
+    "    loaded[name] = result\n"
+    "    value = result\n"
+    "  end\n"
+    "  return value\n"
+    "end\n";
+
+LB_EXPORT const char *lb_plugin_prelude(void) { return plugin_prelude; }
+
+/* Of the library `os` what tells the time, and nothing that reaches files,
+   programs or the environment. */
+static void open_time(lua_State *L) {
+  static const char *const names[] = {"clock", "date", "difftime", "time"};
+  lua_newtable(L);
+  luaL_requiref(L, LUA_OSLIBNAME, luaopen_os, 0);
+  for (int i = 0; i < 4; i++) {
+    lua_getfield(L, -1, names[i]);
+    lua_setfield(L, -3, names[i]);
+  }
+  lua_pop(L, 1);
+  lua_setglobal(L, LUA_OSLIBNAME);
+  /* luaL_requiref keeps the whole library here. */
+  lua_getfield(L, LUA_REGISTRYINDEX, LUA_LOADED_TABLE);
+  lua_pushnil(L);
+  lua_setfield(L, -2, LUA_OSLIBNAME);
+  lua_pop(L, 1);
+}
+
 static int open_sandbox(lua_State *L) {
   static const luaL_Reg libs[] = {
       {LUA_GNAME, luaopen_base},       {LUA_TABLIBNAME, luaopen_table},
@@ -146,6 +250,7 @@ static int open_sandbox(lua_State *L) {
     luaL_requiref(L, lib->name, lib->func, 1);
     lua_pop(L, 1);
   }
+  open_time(L);
   /* File access, bytecode loading, GC control and writing to stdout. */
   remove_field(L, LUA_GNAME, "dofile");
   remove_field(L, LUA_GNAME, "loadfile");
@@ -157,6 +262,13 @@ static int open_sandbox(lua_State *L) {
   lua_getglobal(L, "setmetatable");
   lua_pushcclosure(L, safe_setmetatable, 1);
   lua_setglobal(L, "setmetatable");
+
+  if (luaL_loadbufferx(L, coroutines, sizeof coroutines - 1, "@coroutine",
+                       "t") != LUA_OK)
+    return lua_error(L);
+  lua_pushlightuserdata(L, (void *)&await_marker);
+  lua_pushcfunction(L, count_barrier);
+  lua_call(L, 2, 0);
   return 0;
 }
 
@@ -164,6 +276,7 @@ LB_EXPORT lua_State *lb_new(int64_t memory_limit, lb_callback callback) {
   lb_host *h = calloc(1, sizeof *h);
   if (!h) return NULL;
   h->limit = (size_t)memory_limit;
+  h->budget = INT64_MAX;
   h->callback = callback;
   lua_State *L = lua_newstate(limited_alloc, h);
   if (!L) {
@@ -172,7 +285,6 @@ LB_EXPORT lua_State *lb_new(int64_t memory_limit, lb_callback callback) {
   }
   *(lb_host **)lua_getextraspace(L) = h;
   lua_atpanic(L, on_panic);
-  lua_sethook(L, budget_hook, LUA_MASKCOUNT, HOOK_STEP);
   lua_pushcfunction(L, open_sandbox);
   if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
     lua_close(L);
@@ -184,16 +296,16 @@ LB_EXPORT lua_State *lb_new(int64_t memory_limit, lb_callback callback) {
 
 /* Changes with the functions the bindings call: a way to ask whether the
    library is there at all. */
-LB_EXPORT int lb_abi(void) { return 1; }
+LB_EXPORT int lb_abi(void) { return 2; }
 
 LB_EXPORT void lb_close(lua_State *L) {
-  lb_host *h = host_of(L);
+  lb_host *h = lb_host_of(L);
   lua_close(L);
   free(h);
 }
 
 LB_EXPORT int64_t lb_memory_used(lua_State *L) {
-  return (int64_t)host_of(L)->used;
+  return (int64_t)lb_host_of(L)->used;
 }
 
 LB_EXPORT void lb_push_host_function(lua_State *L, int id) {
@@ -207,7 +319,7 @@ LB_EXPORT void lb_push_host_function(lua_State *L, int id) {
  */
 LB_EXPORT int lb_resume(lua_State *L, lua_State *from, int nargs,
                         int32_t *nresults, int64_t *budget) {
-  lb_host *h = host_of(L);
+  lb_host *h = lb_host_of(L);
   int enforce = h->enforce;
   int n = 0;
   if (!from) h->budget = *budget;

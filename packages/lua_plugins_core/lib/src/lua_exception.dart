@@ -12,3 +12,11 @@ class LuaException implements Exception {
   @override
   String toString() => 'LuaException: ${traceback ?? message}';
 }
+
+/// What a plugin is told of [error], thrown by a function of the host or by
+/// the way to it.
+String errorText(Object error) => switch (error) {
+  LuaException() => error.message,
+  ArgumentError(name: null, :final String message) => message,
+  _ => '$error',
+};

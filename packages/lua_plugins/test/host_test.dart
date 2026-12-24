@@ -80,7 +80,7 @@ class Bench {
 }
 
 void main() {
-  setUpAll(() => build('bin/plugin_worker.dart', 'build/worker'));
+  setUpAll(() => buildForTests());
 
   for (final worker in [null, const PluginWorker(workerPath)]) {
     group(worker == null ? 'in-process' : 'worker', () {

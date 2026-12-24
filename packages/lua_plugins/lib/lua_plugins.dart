@@ -23,4 +23,3 @@ export 'src/lua_runtime.dart'
     show HostFunction, LuaFunction, LuaRuntime, luaAvailable;
 export 'src/plugin_host.dart';
 export 'src/rate_limit.dart' show RateLimit;
-export 'src/worker_main.dart' show runPluginWorker;

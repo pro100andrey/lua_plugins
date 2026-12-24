@@ -2,6 +2,22 @@
 
 ## 0.2.0
 
+- **Breaking:** the worker is a program in C, built with
+  `dart run lua_plugins:build_worker <file>`. `runPluginWorker` is gone, and so
+  is the program of Dart that called it. Measured on Linux x64 before and after:
+  memory of its own 1.8 MB idle and 4.5 MB after 1000 events, now 0.2 MB for
+  both; start 3.4 ms, now 1.2 ms; a table of 200 rows 0.35 ms, now 0.13 ms; on
+  disk 7.4 MB, now 0.4 MB.
+- Workers start also on a Windows that hides the path of a program from the
+  sandbox.
+- On Linux the sandbox allows 19 system calls, where it allowed 49 for the sake
+  of Dart.
+- Code runs faster, up to 2.7 times where it does little but count: the limit of
+  instructions is held by the interpreter and no more by a hook. It is reckoned
+  at jumps and calls, so the number is about what it was, not the same.
+- `os.time`, `os.date`, `os.clock`, and `os.difftime`.
+- `memoryUsed` of a running plugin.
+- `?` in the name of an event is one character also beyond the first 65536.
 - The side of the host is a package of its own, `lua_plugins_core`, with no
   native code: a program that depends on it alone is built with
   `dart compile exe`, and a Flutter application carries no Lua. `lua_plugins`

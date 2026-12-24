@@ -14,7 +14,7 @@ Future<void> main(List<String> args) async {
   var received = 0;
 
   void send(List<Object?> message) => stdout.add(encodeFrame(message));
-  void result(int id) => send([msgResult, id, null, const <Object?>[]]);
+  void result(int id) => send([msgResult, id, null, const <Object?>[], 9]);
   void call(int id, String name, [List<Object?> arguments = const []]) =>
       send([msgCall, id, 1, '', name, arguments]);
 

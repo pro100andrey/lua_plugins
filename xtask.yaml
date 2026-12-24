@@ -1,9 +1,8 @@
 version: 1
 entry: tool/xtask.dart
 
-# `quick` before a commit, `check` before a push and on GitHub. `refusal` is for
-# a Windows where no worker can start: GitHub has one.
-gates: [quick, check, refusal]
+# `quick` before a commit, `check` before a push and on GitHub.
+gates: [quick, check]
 
 tasks:
   validate:
@@ -45,18 +44,11 @@ tasks:
     in: packages/lua_plugins_core
     run: [dart, test, --reporter=expanded]
 
-  hidden-path:
-    desc: test that a worker says why it cannot start on such a Windows
-    gate: [refusal]
-    needs: [get]
-    in: packages/lua_plugins
-    run: [dart, test, --reporter=expanded, test/hidden_path.dart]
-
   worker:
-    desc: build the program that runs a plugin, into its build/worker
+    desc: build the program that runs a plugin, build/plugin_worker
     needs: [get]
     in: packages/lua_plugins
-    run: [dart, build, cli, --target, bin/plugin_worker.dart, -o, build/worker]
+    run: [dart, run, lua_plugins:build_worker, build/plugin_worker]
 
   example:
     desc: run the example, where one plugin breaks on purpose

@@ -15,18 +15,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dart-lang/setup-dart@v1
-      # The Windows of GitHub keeps sandboxed programs from what Dart asks as it
-      # starts: see doc/security.md.
-      - if: runner.os == 'Windows'
-        working-directory: packages/lua_plugins
-        run: dart run tool/open_mount_manager.dart # xtask: not a gate — it changes a right of the machine
       - run: dart run tool/xtask.dart check
-
-  # On a machine of its own: once a worker was refused there, opening the mount
-  # manager does not help any more.
-  refusal:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dart-lang/setup-dart@v1
-      - run: dart run tool/xtask.dart refusal

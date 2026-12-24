@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:lua_plugins/lua_plugins.dart';
 
 /// Build the worker first:
-/// dart build cli --target bin/plugin_worker.dart -o build/worker
+/// dart run lua_plugins:build_worker build/plugin_worker
 ///
 /// With --watch the program keeps running and reloads edited plugins.
 Future<void> main(List<String> args) async {
@@ -11,7 +11,7 @@ Future<void> main(List<String> args) async {
   const approved = {'storage', 'http:api.open-meteo.com'};
 
   final host = PluginHost(
-    worker: const PluginWorker('build/worker/bundle/bin/plugin_worker'),
+    worker: const PluginWorker('build/plugin_worker'),
     modules: [
       jsonModule(),
       httpModule(),

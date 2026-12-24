@@ -13,24 +13,18 @@ yourself, or if your program is not to have a build hook among its dependencies.
 dart pub add lua_plugins_core dev:lua_plugins
 ```
 
-The worker is a program apart, `tool/plugin_worker.dart`:
-
-```dart
-import 'package:lua_plugins/lua_plugins.dart';
-
-Future<void> main() => runPluginWorker();
-```
+The worker is a small program in C that you ship with yours. `lua_plugins` builds
+it:
 
 ```sh
-dart build cli --target tool/plugin_worker.dart --root-package lua_plugins \
-  -o build/worker
+dart run lua_plugins:build_worker build/plugin_worker
 ```
 
 A C compiler is needed for that, and for nothing else. Then:
 
 ```dart
 final plugin = await WorkerPlugin.start(
-  const PluginWorker('build/worker/bundle/bin/plugin_worker'),
+  const PluginWorker('build/plugin_worker'),
   await PluginSource.read('plugins/greeter'),
   port, // told of print, host.on, host.after, host.every and host.cancel
   modules: {

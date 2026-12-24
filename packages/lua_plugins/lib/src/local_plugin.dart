@@ -1,7 +1,10 @@
 import 'dart:async';
 
+import 'package:ffi/ffi.dart';
 import 'package:lua_plugins_core/lua_plugins_core.dart';
+import 'package:lua_plugins_core/wire.dart' show errorText;
 
+import 'bindings.dart';
 import 'glob.dart';
 import 'lua_runtime.dart';
 
@@ -76,45 +79,17 @@ class LocalPlugin implements PluginInstance {
     }
   }
 
-  static const _prelude = '''
-local compile, write = ...
-local concat, pack, tostring, type = table.concat, table.pack, tostring, type
-local error, pcall = error, pcall
-
-function print(...)
-  local values = pack(...)
-  for i = 1, values.n do values[i] = tostring(values[i]) end
-  write(concat(values, "\\t"))
-end
-
-local loaded, loading = {}, {}
-
-function require(name)
-  local value = loaded[name]
-  if value == loading then
-    error("circular require of '" .. name .. "'", 2)
-  elseif value == nil then
-    local chunk = compile(name)
-    if type(chunk) == "string" then error(chunk, 2) end
-    loaded[name] = loading
-    local ok, result = pcall(chunk, name)
-    if not ok then
-      loaded[name] = nil
-      error(result, 0)
-    end
-    if result == nil then result = true end
-    loaded[name] = result
-    value = result
-  end
-  return value
-end
-''';
+  /// The one that a worker runs too.
+  static final _prelude = lb_plugin_prelude().cast<Utf8>().toDartString();
 
   final LuaRuntime _runtime;
   final PluginPort _port;
   final _handlers = <(Glob, LuaFunction)>[];
   final _timers = <int, ({LuaFunction function, bool repeats})>{};
   var _nextTimer = 1;
+
+  @override
+  int get memoryUsed => _runtime.memoryUsed;
 
   @override
   Future<PluginCrash> get crashed => Completer<PluginCrash>().future;
@@ -177,7 +152,7 @@ end
       } on LuaException catch (e) {
         errors.add(e);
       } catch (e) {
-        errors.add(LuaException('$e'));
+        errors.add(LuaException(errorText(e)));
       }
     }
     return (value: value, errors: errors);

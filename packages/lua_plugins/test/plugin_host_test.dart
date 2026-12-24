@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:lua_plugins/lua_plugins.dart';
+import 'package:lua_plugins/src/native_build.dart';
 import 'package:lua_plugins_core/wire.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -41,8 +42,11 @@ void main() {
 
   setUpAll(() async {
     // One at a time: builds of one package share intermediate files.
-    await build('bin/plugin_worker.dart', 'build/worker');
-    await build('test/sandbox_probe.dart', 'build/probe');
+    await buildForTests();
+    await buildProgram([
+      'native/sandbox.c',
+      'test/sandbox_probe.c',
+    ], '$probePath$exe');
   });
   setUp(() {
     errors.clear();
@@ -285,7 +289,7 @@ void main() {
       expect(code, Platform.isWindows ? 14 : -14); // SIGALRM
     });
 
-    test('all threads are sandboxed, the environment is empty', () async {
+    test('is sandboxed, with an empty environment', () async {
       host = createHost(const PluginWorker(workerPath));
       await host.load(plugin(ok));
       final children = await Process.run('pgrep', [
@@ -347,44 +351,33 @@ void main() {
           worked,
           containsAll([
             'inherited', 'proc', 'socket', 'ptrace', 'memfd', 'prctl', //
-            'pidfd', 'unshare', 'namespace', 'exec-memory', 'fcntl-signal',
+            'pidfd', 'unshare', 'namespace', 'exec-memory', 'exec-change', //
+            'fcntl-signal',
           ]),
         );
         expect(killed, -9);
       }
       if (Platform.isMacOS) expect(free, contains(' inherited service'));
       final (sandboxed, spared) = await probe('sandboxed');
-      // After that line Dart on Windows complains that it got no pipe for the
-      // program it was to run.
-      expect(
-        Platform.isWindows ? sandboxed.split('\n').first.trim() : sandboxed,
-        'worked:',
-      );
+      expect(sandboxed, 'worked:');
       if (Platform.isLinux) expect(spared, 0);
     });
 
-    test('opens to the sandbox a file that its folder does not', () async {
+    test('opens its own file to the sandbox, and no other', () async {
       final dir = await Directory.systemTemp.createTemp('lua_access');
       addTearDown(() => dir.delete(recursive: true));
-      final bundle = Directory(p.join(dir.path, 'bundle'))..createSync();
-      // Folders below are open to AppContainers, the files in them are not.
-      final granted = await Process.run('icacls', [
-        bundle.path, '/grant', '*S-1-15-2-1:(CI)(RX)', //
+      final copy = await File(
+        '$probePath$exe',
+      ).copy(p.join(dir.path, 'probe.exe'));
+      final other = await File(p.join(dir.path, 'other')).create();
+      final result = await Process.run(copy.path, [
+        'sandboxed', dir.path, '4', '4', //
       ]);
-      expect(granted.exitCode, 0, reason: '${granted.stdout}');
-      final built = Directory(p.dirname(p.dirname(probePath)));
-      for (final entry in built.listSync(recursive: true)) {
-        if (entry is! File) continue;
-        final path = p.relative(entry.path, from: built.path);
-        final copy = File(p.join(bundle.path, path));
-        copy.parent.createSync(recursive: true);
-        entry.copySync(copy.path);
-      }
-      final result = await Process.run(
-        p.join(bundle.path, 'bin', '${p.basename(probePath)}$exe'),
-        ['sandboxed', dir.path, '4', '4'],
-      );
-      expect('${result.stdout}${result.stderr}', startsWith('worked:'));
+      expect('${result.stdout}${result.stderr}'.trim(), 'worked:');
+      Future<String> rights(File file) async =>
+          '${(await Process.run('icacls', [file.path, '/findsid', '*S-1-15-2-1'])).stdout}';
+      expect(await rights(copy), contains('SID'));
+      expect(await rights(other), isNot(contains('SID')));
     }, testOn: 'windows');
 
     test('a worker keeps no descriptor of its parent', () async {
@@ -393,7 +386,7 @@ void main() {
           '/bin/sh',
           arguments: [
             '-c',
-            'exec 7<test/sandbox_probe.dart 9<>/dev/zero; exec $workerPath',
+            'exec 7<test/sandbox_probe.c 9<>/dev/zero; exec $workerPath',
           ],
         ),
       );
@@ -402,19 +395,13 @@ void main() {
         '-P', '$pid', '-f', 'plugin_worker', //
       ]);
       final worker = '${children.stdout}'.trim();
-      final kept = {
-        for (final entry in Directory('/proc/$worker/fd').listSync())
-          int.parse(p.basename(entry.path)): Link(entry.path).targetSync(),
-      };
-      expect(kept.keys, containsAll([0, 1, 2]));
-      for (final MapEntry(key: fd, value: target) in kept.entries) {
-        if (fd <= 2) continue;
-        expect(
-          target,
-          matches(r'^(pipe:|anon_inode:\[(eventpoll|eventfd|timerfd)\])'),
-          reason: '$fd',
-        );
-      }
+      expect(
+        {
+          for (final entry in Directory('/proc/$worker/fd').listSync())
+            p.basename(entry.path),
+        },
+        {'0', '1', '2'},
+      );
       expect(await host.emit('e'), {'p': 'ok'});
     }, testOn: 'linux');
 

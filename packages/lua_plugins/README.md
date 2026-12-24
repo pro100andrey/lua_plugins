@@ -8,18 +8,15 @@ it, and cannot take the application down with it.
   Lua: no callbacks, no promises.
 - **Permissions and limits.** The application approves each permission; memory,
   instructions, time, timers, and calls are bounded.
-- **Little cost.** An event there and back takes about 25 µs, a plugin starts in
-  about 4 ms (Linux x64), and one that sleeps has no process at all.
+- **Little cost.** A worker is a program in C with 0.2 MB of memory of its own.
+  It starts in about 1 ms, an event there and back takes about 16 µs (Linux
+  x64), and a plugin that sleeps has no process at all.
 - **Reload on edit.** A new version that does not load leaves the old one
   running.
 
 > **State of the package.** Early: the API may change before 1.0. It is tested on
 > Linux x64 and arm64, Windows 11 x64, and macOS 26 on Apple silicon. On other
-> systems allow no plugins of strangers until `dart test` has passed there. On
-> many installations of Windows [workers do not start yet][windows]. Flutter has
-> not been tried.
-
-[windows]: doc/security.md#windows-that-hides-the-path-of-a-program
+> systems allow no plugins of strangers until `dart test` has passed there.
 
 ## A plugin
 
@@ -60,24 +57,18 @@ engine does not know are handed to the application in `manifest.fields`.
 dart pub add lua_plugins
 ```
 
-A plugin runs in a worker, a small program of your package,
-`bin/plugin_worker.dart`:
-
-```dart
-import 'package:lua_plugins/lua_plugins.dart';
-
-Future<void> main() => runPluginWorker();
-```
+A plugin runs in a worker, a small program that comes with this package. Build
+it for your system and ship it with your application:
 
 ```sh
-dart build cli --target bin/plugin_worker.dart -o build/worker
+dart run lua_plugins:build_worker build/plugin_worker
 ```
 
 Then the host:
 
 ```dart
 final host = PluginHost(
-  worker: const PluginWorker('build/worker/bundle/bin/plugin_worker'),
+  worker: const PluginWorker('build/plugin_worker'),
   modules: [jsonModule(), httpModule(), storageModule('data/plugins')],
   approve: (plugin, permission) => approved(plugin.id, permission),
   onFailed: (plugin, reason) => tellUser(plugin.manifest.id, reason),
@@ -106,11 +97,14 @@ and fit only for code you trust: such a plugin can hang the application.
 
 ### Building
 
-Lua is compiled from its source by a build hook, so a C compiler is needed:
-clang or gcc on Linux, Xcode on macOS, Visual Studio on Windows. Programs with
-build hooks are built with `dart build cli`; `dart compile exe` refuses them.
-The result is `bundle/bin/<name>` and `bundle/lib/`, which go together. If your
-own program cannot have a build hook, see
+Lua is compiled from its source, so a C compiler is needed: clang or gcc on
+Linux, Xcode on macOS, Visual Studio on Windows.
+
+For plugins without a worker, and for `LuaRuntime`, a build hook compiles it
+into a library as well. Programs with build hooks are built with
+`dart build cli`; `dart compile exe` refuses them. The result is
+`bundle/bin/<name>` and `bundle/lib/`, which go together. If all your plugins
+run in workers, you may do without the hook: see
 [lua_plugins_core](https://pub.dev/packages/lua_plugins_core).
 
 ## What a plugin finds
@@ -122,6 +116,7 @@ A refusal is an ordinary Lua error and may be caught with `pcall`.
 | `host.on(event, handler)` | as `allowEvent` of the application says |
 | `host.after(seconds, fn)`, `host.every(seconds, fn)`, `host.cancel(id)` | none |
 | `host.id`, `host.version`, `print`, `require`, what `PluginHost.values` has | none |
+| `os.time`, `os.date`, `os.clock`, `os.difftime`, and nothing else of `os` | none |
 | `host.json.encode(value)`, `host.json.decode(text)` | none |
 | `host.storage.get(key)`, `.set(key, value)`, `.keys(prefix)`, `.usage()` | `storage` |
 | `host.http.get(url, headers)`, `.request{method, url, headers, body}` | `http:<host>` |
@@ -158,7 +153,7 @@ All of them are set with `PluginLimits`, `HttpLimits`, and the arguments of
 | `PluginLimits` | Default |
 | --- | --- |
 | `memory` | 16 MiB of Lua memory |
-| `instructions` | 10 million for a call of a handler |
+| `instructions` | about 10 million for a call of a handler |
 | `timeout` | 10 s that a handler runs, without the time of host functions |
 | `sleepTimeout` | 2 s for `sleep`, host functions included |
 | `handlers` | 64 events and timers at once; more get an error |
@@ -175,7 +170,7 @@ All of them are set with `PluginLimits`, `HttpLimits`, and the arguments of
 ## More
 
 - [Guide](doc/guide.md): handlers and coroutines, sleep, reload, values, the
-  worker inside your own program, how the package is made.
+  worker and what it costs, how the package is made.
 - [Security](doc/security.md): what stops what, the sandboxes, and what is left
   to the application.
 - `example/`: a host with a plugin that works and one that attacks it.

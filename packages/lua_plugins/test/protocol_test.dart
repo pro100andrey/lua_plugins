@@ -10,7 +10,7 @@ import 'support.dart';
 
 void main() {
   group('a worker', () {
-    setUpAll(() => build('bin/plugin_worker.dart', 'build/worker'));
+    setUpAll(() => buildForTests());
 
     test('says so when it was built with another version', () async {
       final process = await Process.start('$workerPath$exe', const []);
@@ -30,6 +30,7 @@ void main() {
         [
           [contains('another version'), null],
         ],
+        0,
       ]);
       await process.stdin.close();
       expect(await process.exitCode, 0);

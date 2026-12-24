@@ -172,7 +172,6 @@ void main() {
     test('hides dangerous functions', () async {
       for (final name in [
         'io',
-        'os',
         'debug',
         'package',
         'require',
@@ -185,6 +184,25 @@ void main() {
       ]) {
         expect(await lua.run('return $name'), isNull, reason: name);
       }
+    });
+
+    test('gives the time, and nothing else of the system', () async {
+      expect(
+        await lua.run(
+          'local names = {} for name in pairs(os) do names[#names + 1] = name '
+          'end table.sort(names) return names',
+        ),
+        ['clock', 'date', 'difftime', 'time'],
+      );
+      final time = await lua.run('return os.time()') as int;
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      expect(time, closeTo(now, 5));
+      expect(
+        await lua.run('return os.date("%Y-%m-%d %H:%M", 1766600000)'),
+        DateTime.fromMillisecondsSinceEpoch(
+          1766600000000,
+        ).toString().substring(0, 16),
+      );
     });
 
     test('rejects bytecode', () {
@@ -204,6 +222,16 @@ void main() {
         'while true do pcall(function() while true do end end) end',
         'while true do coroutine.wrap(function() while true do end end)() end',
         'local function f() return f() end f()',
+        'repeat until false',
+        '::again:: goto again',
+        'for i = 1, math.huge do end',
+        'for _ in function() return 1 end do end',
+        // Enters functions without a call or a jump.
+        'local t = setmetatable({[0] = 1}, {__index = function(t, k) '
+            'local a = t[k - 1] local b = t[k - 1] return a end}) return t[60]',
+        'local mt = {} mt.__add = function(a, b) if b == 0 then return a end '
+            'local x = a + (b - 1) return a + (b - 1) end '
+            'return setmetatable({}, mt) + 60',
       ]) {
         await expectLater(lua.run(code), luaError('instruction limit'));
       }

@@ -26,6 +26,13 @@
   whom.
 - `plugin.scopes('run')` gives what was granted as `run:<...>`.
 
+## What of Lua is there
+
+`string`, `table`, `math`, `utf8`, `coroutine`, and the basic functions but
+`load`, `loadfile`, `dofile`, and `collectgarbage`. Of `os` there are `time`,
+`date`, `clock`, and `difftime`. There is no `io`, no `debug`, no `package`:
+`require` finds the modules of the plugin alone. A metatable cannot have `__gc`.
+
 ## Values
 
 - A table with the keys `1..n` becomes a `List`; any other a `Map`, the empty
@@ -54,8 +61,8 @@ outlive its sleep.
 
 A plugin with a timer standing is not idle and is not put to sleep: one that
 wants to sleep cancels its `every`. Timers are kept by the host: a worker with
-no events never wakes, and a plugin asleep has neither a process nor a timer. A tick that comes before the last one
-has ended is left out.
+no events never wakes, and a plugin asleep has neither a process nor a timer. A
+tick that comes before the last one has ended is left out.
 
 ## Reload
 
@@ -69,75 +76,83 @@ has ended is left out.
 `Plugin` has `state` (`awake`, `asleep`, `crashed`, `disabled`), `isIdle`,
 `subscriptions`, and `handles(event)`.
 
-## A worker inside your own program
+## The worker
 
-The worker may be the application itself, started with an argument:
+`dart run lua_plugins:build_worker <file>` compiles it for the system it runs
+on. It is one file of 0.4 MB that needs nothing beside it: C, Lua, and the
+sandbox, with no Dart. Ship it with your program, for example in the same
+directory:
 
 ```dart
-PluginWorker(Platform.resolvedExecutable, arguments: ['plugin-worker'])
-
-Future<void> main(List<String> args) async {
-  // Before all else: what is open by now stays within reach of the sandbox.
-  if (args.firstOrNull == 'plugin-worker') return runPluginWorker();
-  // ...
-}
+PluginWorker('${File(Platform.resolvedExecutable).parent.path}/plugin_worker')
 ```
 
-The sandbox is the same, the memory is not. Measured on Linux x64 with Dart
-3.14.1, against an application with a snapshot of 9.1 MB; that of the worker
-alone has 1.0 MB:
+Build it anew with each version of `lua_plugins`: a worker that speaks another
+version of the protocol than its host says so and does not start.
 
-| Idle, proportional set size | A program apart | The application |
-| --- | --- | --- |
-| one worker | 5.9 MB | 13.5 MB |
-| ten workers, each | 2.2 MB | 6.5 MB |
-| private memory of one more | 1.7 MB | 5.7 MB |
-| from start to ready | 4.2 ms | 6.5 ms |
+What a plugin costs, measured on Linux x64 with `benchmark/worker_bench.dart`:
 
-Both starts were measured through the same `sh`; without it a worker apart is
-ready in 3.4 to 3.9 ms. So a program apart is the better choice.
+| | |
+| --- | --- |
+| from start to ready | 1.2 ms |
+| an event there and back | 16 µs |
+| the same with a call to a function of the host | 30 µs |
+| a table of 200 rows with 6 fields, there or back | 0.13 to 0.16 ms |
+| memory of its own, idle | 0.15 MB |
+| memory with its part of what it shares, one worker | 0.6 MB |
+| the same, each of twenty workers | 0.2 MB |
+
+`PluginInstance.memoryUsed` says how much Lua memory a plugin held when it last
+ran. A worker that has nothing to do for a second collects its garbage and gives
+the memory back to the system (Linux, macOS).
 
 ## A host with no build hook
 
 `lua_plugins_core` is the side of the host without the engine, a package of its
-own. A program that depends on it alone is built with `dart compile exe`; only
-the worker takes `dart build cli`. It has no `PluginHost`: its
+own. A program that depends on it alone is built with `dart compile exe`, and
+`lua_plugins` is a dev dependency that builds the worker. It has no
+`PluginHost`: its
 [README](https://github.com/pro100andrey/lua_plugins/tree/main/packages/lua_plugins_core)
 says what is left to you.
 
 ## Without the native library
 
-If the library is not beside the program, `luaAvailable` is `false`,
-`LuaRuntime` and loading a plugin throw a `LuaException` that says why, and a
-worker writes it to stderr. Manifests, permissions, and modules still work. A
-host whose worker is a program apart needs no library of its own.
-
-`DART_VM_FLAGS` has no effect on programs of `dart build cli`, so the heap of a
-worker cannot be set from outside.
+The library is for plugins in the process of the application, and for
+`LuaRuntime`. If it is not beside the program, `luaAvailable` is `false`, and
+both throw a `LuaException` that says why. Manifests, permissions, modules, and
+workers go on working.
 
 ## How it is made
 
 | File | Role |
 | --- | --- |
-| `native/lua_bridge.c` | errors, limits, suspended calls |
-| `native/worker.c` | the sandboxes, input and output and the alarm of a worker |
-| `lib/src/lua_runtime.dart` | values, calls both ways, futures, coroutines |
+| `native/lua_bridge.c` | the state of Lua for both: its libraries, memory, coroutines, `require` |
+| `native/lvm_counted.c` | the interpreter of Lua, counting its steps |
+| `native/worker.c` | the program that runs one plugin: messages, handlers, timers, calls |
+| `native/sandbox.c` | the sandboxes, and the alarm that ends a stuck worker |
+| `lib/src/native_build.dart` | how the library and the worker are compiled |
+| `lib/src/lua_runtime.dart` | Lua in this process: values, calls both ways, futures |
 | `lib/src/local_plugin.dart` | a copy of a plugin in this process |
-| `lib/src/worker_main.dart` | a copy in another process, the side of the worker |
-| `../lua_plugins_core/lib/src/worker_plugin.dart` | the same, the side of the host |
+| `../lua_plugins_core/lib/src/worker_plugin.dart` | a copy in a worker, the side of the host |
 | `../lua_plugins_core/lib/src/wire.dart` | the messages |
 | `../lua_plugins_core/lib/src/plugin_instance.dart` | what every copy has, `PluginPort`, limits |
 | `lib/src/plugin_host.dart` | permissions, events, timers, sleep, crashes, reload |
 | `lib/src/glob.dart` | globs on event names |
 | `lib/src/host_module.dart`, `rate_limit.dart` | what modules are made of |
 | `lib/src/api/` | the modules `http`, `storage`, `json` |
-| `third_party/lua/` | Lua 5.4.9 as released, without its programs and the libraries for files, programs, and native modules |
+| `third_party/lua/` | Lua 5.4.9 as released, without its programs and the libraries for files and native modules |
 
 - The bridge is in C because `lua_error` is a `longjmp`, which must not pass
   through frames of Dart.
 - Each call from Dart runs in a coroutine of its own. When a function of the
   host returns a `Future`, the coroutine is suspended and goes on when that
   completes.
+- What runs in this process and what runs in a worker is two programs, in Dart
+  and in C, that have to act the same. `test/parity_test.dart` runs the same Lua
+  in both and compares; add to it with any change of either.
+- A hook of Lua that counts instructions makes code up to 2.7 times slower, so
+  steps are counted where the interpreter jumps and enters a function. `lvm.c`
+  itself is not changed.
 
 ## Working on the package
 

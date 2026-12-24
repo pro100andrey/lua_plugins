@@ -32,8 +32,11 @@ const hostAwait = -2;
 @Native<Int Function()>()
 external int lb_abi();
 
-@Native<Void Function(L)>(isLeaf: true)
-external void lb_push_await_marker(L state);
+@Native<Int Function(L)>(isLeaf: true)
+external int lb_can_wait(L state);
+
+@Native<Pointer<Char> Function()>(isLeaf: true)
+external Pointer<Char> lb_plugin_prelude();
 
 @Native<L Function(Int64, Pointer<NativeFunction<HostCallback>>)>()
 external L lb_new(int memoryLimit, Pointer<NativeFunction<HostCallback>> cb);
@@ -56,30 +59,10 @@ external int lb_resume(
   Pointer<Int64> budget,
 );
 
-// Worker process.
-
-@Native<Int Function(Pointer<Uint8>, Int64)>()
-external int lb_read(Pointer<Uint8> data, int length);
-
-@Native<Int Function(Pointer<Uint8>, Int64)>()
-external int lb_write(Pointer<Uint8> data, int length);
-
-@Native<Void Function(Int)>()
-external void lb_alarm(int seconds);
-
-@Native<Int Function()>()
-external int lb_sandbox();
-
-@Native<Pointer<Char> Function()>()
-external Pointer<Char> lb_sandbox_reason();
-
 // Lua C API.
 
 @Native<L Function(L)>(isLeaf: true)
 external L lua_newthread(L state);
-
-@Native<Int Function(L)>(isLeaf: true)
-external int lua_isyieldable(L state);
 
 @Native<Int Function(L, Int)>(isLeaf: true)
 external int lua_checkstack(L state, int n);

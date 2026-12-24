@@ -77,6 +77,7 @@ void main() {
 
   test('one that answers twice is ended', () async {
     final plugin = await start(['twice']);
+    expect(plugin.memoryUsed, 9);
     expect((await plugin.crashed).message, contains('out of turn'));
   });
 

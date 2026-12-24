@@ -1,10 +1,11 @@
 import 'dart:io';
 
 import 'package:lua_plugins/lua_plugins.dart';
+import 'package:lua_plugins/src/native_build.dart';
 import 'package:test/test.dart';
 
-const workerPath = 'build/worker/bundle/bin/plugin_worker';
-const probePath = 'build/probe/bundle/bin/sandbox_probe';
+const workerPath = 'build/plugin_worker';
+const probePath = 'build/sandbox_probe';
 final exe = Platform.isWindows ? '.exe' : '';
 
 /// By how much the short limits of tests are longer: a worker has to start
@@ -26,12 +27,7 @@ PluginSource plugin(
   {'main': main, ...modules},
 );
 
-Future<void> build(String target, String output) async {
-  final result = await Process.run('dart', [
-    'build', 'cli', '--target', target, '-o', output, //
-  ], runInShell: Platform.isWindows);
-  if (result.exitCode != 0) fail('${result.stdout}${result.stderr}');
-}
+Future<void> buildForTests() => buildWorker('$workerPath$exe');
 
 Future<void> until(bool Function() condition) async {
   final deadline = DateTime.now().add(const Duration(seconds: 20));

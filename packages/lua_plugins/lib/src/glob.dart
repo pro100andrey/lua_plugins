@@ -25,7 +25,13 @@ final class Glob {
       if (next == _star) {
         star = at++;
         from = i;
-      } else if (next == _one || next == name.codeUnitAt(i)) {
+      } else if (next == _one) {
+        at++;
+        // A character beyond the first 65536 is a pair of code units.
+        final pair =
+            name.codeUnitAt(i) & 0xfc00 == 0xd800 && i + 1 < name.length;
+        i += pair ? 2 : 1;
+      } else if (next == name.codeUnitAt(i)) {
         at++;
         i++;
       } else if (star >= 0) {

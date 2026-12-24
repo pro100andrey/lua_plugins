@@ -5,7 +5,7 @@
 /// caller: the `PluginHost` of that package has them.
 library;
 
-export 'src/lua_exception.dart';
+export 'src/lua_exception.dart' show LuaException;
 export 'src/plugin_instance.dart';
 export 'src/plugin_source.dart';
 export 'src/worker_plugin.dart';

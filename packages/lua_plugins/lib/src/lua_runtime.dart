@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 import 'package:lua_plugins_core/lua_plugins_core.dart' show LuaException;
+import 'package:lua_plugins_core/wire.dart' show errorText;
 
 import 'bindings.dart';
 
@@ -16,7 +17,7 @@ const _unavailableText =
 /// build hooks, or shipped without its `lib` directory, has none.
 final bool luaAvailable = () {
   try {
-    return lb_abi() == 1;
+    return lb_abi() == 2;
   } on ArgumentError {
     return false;
   }
@@ -56,68 +57,6 @@ class _LuaThread {
   final L state;
   final int ref;
 }
-
-/// Stands for the light userdata that a yield for a host call carries.
-const _awaitMarker = Object();
-
-/// Keeps a yield for a host call going up through the coroutines of a plugin:
-/// without this it would end at the first `coroutine.resume` of its own.
-const _coroutines = '''
-local HOST, barrier = ...
-local create, resume, status, close, yield, isyieldable =
-  coroutine.create, coroutine.resume, coroutine.status, coroutine.close,
-  coroutine.yield, coroutine.isyieldable
-local error, type = error, type
-local waiting = setmetatable({}, { __mode = "k" })
-local BUSY = "cannot resume a coroutine that waits for the host"
-
-local function pass(co, ok, ...)
-  if ok and (...) == HOST then
-    waiting[co] = true
-    local answered, value = yield(HOST)
-    waiting[co] = nil
-    return pass(co, resume(co, answered, value))
-  end
-  return ok, ...
-end
-
-local function leave(...)
-  barrier(-1)
-  return ...
-end
-
-local function step(co, ...)
-  if waiting[co] then return false, BUSY end
-  if isyieldable() then return pass(co, resume(co, ...)) end
-  -- Below gsub or sort nothing can wait: the call to the host is refused.
-  barrier(1)
-  return leave(resume(co, ...))
-end
-
-local function unwrap(co, ok, ...)
-  if ok then return ... end
-  if status(co) == "dead" then close(co) end
-  error((...), 0)
-end
-
-coroutine.resume = step
-
-function coroutine.wrap(f)
-  if type(f) ~= "function" then error("function expected", 2) end
-  local co = create(f)
-  return function(...) return unwrap(co, step(co, ...)) end
-end
-
-function coroutine.status(co)
-  if waiting[co] then return "normal" end
-  return status(co)
-end
-
-function coroutine.close(co)
-  if waiting[co] then error(BUSY, 2) end
-  return close(co)
-end
-''';
 
 /// One entry from Dart into Lua. It runs on its own Lua thread, so several
 /// suspended calls can coexist in one runtime.
@@ -168,7 +107,6 @@ class LuaRuntime {
       throw StateError('Cannot create a Lua state');
     }
     _callback.keepIsolateAlive = false;
-    compile(_coroutines, name: 'coroutine').callSync([_awaitMarker, _barrier]);
   }
 
   /// One for all runtimes: reading it allocates nothing.
@@ -186,7 +124,8 @@ class LuaRuntime {
   /// Finished threads, ready to run another call.
   final _idle = <_LuaThread>[];
 
-  /// VM instructions one call may execute, not counting time spent awaiting.
+  /// Instructions of Lua that one call may execute. They are reckoned where the
+  /// code jumps and where it enters a function: a bound, not an exact measure.
   final int instructionLimit;
 
   /// Ticks of [_clock] one call may run; host functions are not counted. It
@@ -194,9 +133,6 @@ class LuaRuntime {
   /// that never does: that is for [instructionLimit] and, in a worker, for the
   /// host that kills it.
   final int? _timeLimit;
-
-  /// How many resumes of coroutines on the stack cannot be yielded across.
-  var _barriers = 0;
 
   late final L _state;
   late final _callback = NativeCallable<HostCallback>.isolateLocal(
@@ -267,11 +203,6 @@ class LuaRuntime {
       ..free(_budget)
       ..free(_length)
       ..free(_scratch);
-  }
-
-  Object? _barrier(List<Object?> args) {
-    _barriers += args.first as int;
-    return null;
   }
 
   // Calls into Lua.
@@ -385,7 +316,7 @@ class LuaRuntime {
       final call = _current!;
       final blocker = !call.canAwait
           ? 'async host function called from a synchronous call'
-          : lua_isyieldable(thread) == 0 || _barriers > 0
+          : lb_can_wait(thread) == 0
           ? 'async host function called across a C boundary'
           : null;
       // Refuse before any side effect if the type says it is async.
@@ -441,8 +372,7 @@ class LuaRuntime {
     return 2;
   }
 
-  void _pushError(L thread, Object error) =>
-      _push(thread, error is LuaException ? error.message : '$error');
+  void _pushError(L thread, Object error) => _push(thread, errorText(error));
 
   // Values.
 
@@ -462,8 +392,6 @@ class LuaRuntime {
         lua_pushnumber(state, value);
       case String():
         _pushString(state, value);
-      case _ when identical(value, _awaitMarker):
-        lb_push_await_marker(state);
       case Uint8List():
         lua_pushlstring(state, value.address, value.length);
       case LuaFunction():

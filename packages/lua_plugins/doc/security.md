@@ -1,16 +1,17 @@
 # Security
 
 A plugin runs in a worker: a process that holds one plugin, talks to the host
-over stdin and stdout, and is not trusted by it.
+over stdin and stdout, and is not trusted by it. The program of the worker is in
+C: Lua, the messages, and the sandbox, with no Dart.
 
 | Threat | What stops it |
 | --- | --- |
-| an endless loop in Lua | the limit of instructions |
+| an endless loop in Lua | the limit of instructions, counted at each jump and each start of a function |
 | a call stuck inside a C function of Lua | `limits.timeout`, then the process is killed |
 | memory | the limit of Lua memory |
 | a hole in Lua itself | the sandbox of the system: no files of the user, no network, no programs |
 | descriptors the application left open | closed before the sandbox (Linux, macOS), not inherited (Windows) |
-| secrets in the environment | the worker starts with an empty one |
+| secrets in the environment | the worker is given none of it but `TZ`, for `os.date` |
 | forged messages of a worker | the protocol is checked, who breaks it is killed |
 | a worker that sends and does not read | what waits for it is bounded at 64 MiB |
 | more rights than granted | permissions are checked by the application, not by the worker |
@@ -41,10 +42,14 @@ memory, and inherited descriptors. What is tried on Windows is files, the
 network, and programs; on macOS signals, a service of the system, and inherited
 descriptors too.
 
+On Linux the worker is left 19 system calls: to read and write what it has open,
+for memory, for the time, and to end. It can open nothing, start no thread, and
+make no memory executable.
+
 On macOS:
 
-- A start takes about 22 ms on Apple silicon, and the first one of a new build
-  0.65 s, as the system looks at the program.
+- A start takes about 10 ms on Apple silicon; the first one of a new build takes
+  longer, as the system looks at the program.
 - The sandbox is one profile that denies everything. Apple calls `sandbox_init`
   deprecated and offers nothing in its place to programs that are not apps.
 - A hijacked worker can still make memory executable, which the sandbox of Linux
@@ -58,39 +63,10 @@ On Windows:
   computer, where Linux takes some milliseconds.
 - It needs the session of a user, with a desktop. A host that runs as a service
   or was started over ssh cannot start workers: they fail and say so.
-- If the sandbox cannot read the worker, the first start lets the group ALL
-  APPLICATION PACKAGES read its directory. In Program Files it may read it
-  anyway. Keep no secrets there. Where that does not help, the worker fails and
-  gives the error.
+- If the sandbox cannot read the program of the worker, the first start lets the
+  group ALL APPLICATION PACKAGES read that one file. In Program Files it may read
+  it anyway. Where that does not help, the worker fails and gives the error.
 - Files open to that group, such as those of the system, can still be read.
-
-### Windows that hides the path of a program
-
-Dart asks Windows for its own path as it starts. The answer comes from the mount
-manager, which some installations keep from AppContainers. No worker starts
-there, and the error says that Windows does not tell a sandboxed program its own
-path. The rest of the application is not affected.
-
-This was seen on the machines of GitHub, with Windows Server 2025. Users of
-other programs report it for Windows 11 24H2 and 25H2
-([microsoft/mxc#1464](https://github.com/microsoft/mxc/issues/1464)) and for
-Windows 10
-([wasmtime#15774](https://github.com/bytecodealliance/wasmtime/issues/15774)).
-Build 26300 of Windows 11 does not have it. An application cannot get around it:
-the question is asked before any code of the worker runs. It is reported to Dart
-as [dart-lang/sdk#65331](https://github.com/dart-lang/sdk/issues/65331).
-
-For a machine that runs tests, an administrator can open the mount manager until
-Windows restarts:
-
-```sh
-dart run tool/open_mount_manager.dart
-```
-
-Do it before the first worker is started: on the machines of GitHub it did not
-help after one had been refused, for a reason we do not know. It gives every
-AppContainer the right to ask which drive a volume is, as build 26300 does. It
-changes the whole system, so an application should not do it to its users.
 
 ## The module `http`
 

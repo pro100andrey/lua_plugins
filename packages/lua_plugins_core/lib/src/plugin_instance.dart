@@ -50,7 +50,9 @@ class PluginLimits {
   /// Bytes of Lua memory.
   final int memory;
 
-  /// VM instructions per handler call.
+  /// Instructions of Lua per handler call. They are reckoned where the code
+  /// jumps and where it enters a function, so this ends what would run for
+  /// ever, and is no exact measure.
   final int instructions;
 
   /// Running time of a handler, or of the load of a plugin; the time a host
@@ -103,6 +105,9 @@ abstract interface class PluginInstance {
 
   /// Runs the function of a timer.
   Future<EmitResult> fire(int timer, {Object? asked});
+
+  /// Bytes of Lua memory that the copy held when it last ran.
+  int get memoryUsed;
 
   /// Completes when the copy ends by its own fault.
   Future<PluginCrash> get crashed;

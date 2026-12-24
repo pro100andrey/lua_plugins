@@ -21,7 +21,8 @@ const msgReply = 2; // call id, ok, value or error text
 const msgFire = 5; // id, timer
 
 // Worker to host.
-const msgResult = 3; // id (0 for start), value, [[message, traceback], ...]
+// id (0 for start), value, [[message, traceback], ...], bytes of Lua memory
+const msgResult = 3;
 const msgCall = 4; // call id, request id, module, function, args
 
 const _null = 0;
@@ -30,131 +31,153 @@ const _true = 2;
 const _int = 3;
 const _double = 4;
 const _string = 5;
-const _bytes = 6;
+const _blob = 6;
 const _list = 7;
 const _map = 8;
 
-Uint8List encodeFrame(Object? message) {
-  var out = Uint8List(256);
-  var data = ByteData.sublistView(out);
-  var length = 4; // Room for the frame size.
+/// The size and the encoded [message]. Throws an [ArgumentError] where it has
+/// something that does not cross, or is too large.
+Uint8List encodeFrame(Object? message) => (_Encoder()..value(message)).frame();
 
-  int reserve(int size) {
-    final start = length;
-    length += size;
-    if (length > out.length) {
+class _Encoder {
+  var _out = Uint8List(256);
+  late var _data = ByteData.sublistView(_out);
+  var _length = 4; // Room for the frame size.
+
+  Uint8List frame() {
+    _data.setUint32(0, _length - 4);
+    return Uint8List.sublistView(_out, 0, _length);
+  }
+
+  int _reserve(int size) {
+    final start = _length;
+    final length = _length = start + size;
+    if (length > _out.length) {
       if (length > maxFrameSize + 4) throw ArgumentError('value is too large');
-      final grown = Uint8List(length * 2)..setRange(0, start, out);
-      out = grown;
-      data = ByteData.sublistView(out);
+      _out = Uint8List(length * 2)..setRange(0, start, _out);
+      _data = ByteData.sublistView(_out);
     }
     return start;
   }
 
-  // `out[reserve(1)] = x` would write to the buffer that was there before it
-  // grew: Dart takes `out` first.
-  void byte(int value) {
-    final at = reserve(1);
-    out[at] = value;
+  // `_out[_reserve(1)] = x` would write to the buffer that was there before it
+  // grew: Dart takes `_out` first.
+  void _byte(int value) {
+    final at = _reserve(1);
+    _out[at] = value;
   }
 
-  void header(int tag, int count) {
-    final at = reserve(5);
-    out[at] = tag;
-    data.setUint32(at + 1, count);
+  void _header(int tag, int count) {
+    final at = _reserve(5);
+    _out[at] = tag;
+    _data.setUint32(at + 1, count);
   }
 
-  void text(String value) {
+  void _text(String value) {
     final size = value.length;
-    header(_string, size);
-    final at = reserve(size);
+    _header(_string, size);
+    final at = _reserve(size);
+    final out = _out;
     for (var i = 0; i < size; i++) {
       final unit = value.codeUnitAt(i);
       if (unit >= 0x80) {
-        length = at - 5;
+        _length = at - 5;
         final bytes = utf8.encode(value);
-        header(_string, bytes.length);
-        final start = reserve(bytes.length);
-        out.setAll(start, bytes);
+        _header(_string, bytes.length);
+        final start = _reserve(bytes.length);
+        _out.setAll(start, bytes);
         return;
       }
       out[at + i] = unit;
     }
   }
 
-  void write(Object? value, int depth) {
+  void value(Object? value, [int depth = 0]) {
     if (depth > _maxDepth) throw ArgumentError('value is nested too deeply');
     switch (value) {
       case null:
-        byte(_null);
-      case bool():
-        byte(value ? _true : _false);
-      case int():
-        final at = reserve(9);
-        out[at] = _int;
-        data.setInt64(at + 1, value);
-      case double():
-        final at = reserve(9);
-        out[at] = _double;
-        data.setFloat64(at + 1, value);
+        _byte(_null);
       case String():
-        text(value);
+        _text(value);
+      case bool():
+        _byte(value ? _true : _false);
+      case int():
+        final at = _reserve(9);
+        _out[at] = _int;
+        _data.setInt64(at + 1, value);
+      case double():
+        final at = _reserve(9);
+        _out[at] = _double;
+        _data.setFloat64(at + 1, value);
       case Uint8List():
-        header(_bytes, value.length);
-        final at = reserve(value.length);
-        out.setAll(at, value);
-      case Iterable():
-        final items = value.toList();
-        header(_list, items.length);
-        for (final item in items) {
-          write(item, depth + 1);
-        }
+        _header(_blob, value.length);
+        final at = _reserve(value.length);
+        _out.setAll(at, value);
       case Map():
-        header(_map, value.length);
+        _header(_map, value.length);
         value.forEach((key, item) {
-          write(key, depth + 1);
-          write(item, depth + 1);
+          this.value(key, depth + 1);
+          this.value(item, depth + 1);
         });
+      case Iterable():
+        final items = value is List<Object?> ? value : value.toList();
+        final count = items.length;
+        _header(_list, count);
+        for (var i = 0; i < count; i++) {
+          this.value(items[i], depth + 1);
+        }
       case Function():
         throw ArgumentError('functions cannot leave the plugin process');
       default:
         throw ArgumentError('cannot pass ${value.runtimeType} to a plugin');
     }
   }
-
-  write(message, 0);
-  data.setUint32(0, length - 4);
-  return Uint8List.sublistView(out, 0, length);
 }
 
-int decodeFrameSize(Uint8List header) {
-  final size = ByteData.sublistView(header).getUint32(0);
-  if (size > maxFrameSize) throw const FormatException('Frame is too large');
-  return size;
+/// The value in [bytes], from [start] to [end].
+Object? decodeBody(Uint8List bytes, [int start = 0, int? end]) {
+  final decoder = _Decoder(bytes, start, end ?? bytes.length);
+  final message = decoder.value(0);
+  if (decoder._at != decoder._end) {
+    throw const FormatException('Trailing data');
+  }
+  return message;
 }
 
-Object? decodeBody(Uint8List body) {
-  final data = ByteData.sublistView(body);
-  var offset = 0;
+class _Decoder {
+  _Decoder(this._bytes, this._at, this._end)
+    : _data = ByteData.sublistView(_bytes);
 
-  int take(int size) {
-    if (size > body.length - offset) {
-      throw const FormatException('Truncated message');
-    }
-    final start = offset;
-    offset += size;
+  final Uint8List _bytes;
+  final ByteData _data;
+  final int _end;
+  int _at;
+
+  /// Keys that came before, by their bytes. The rows of a table all have the
+  /// same few: one string for each is less to make and to keep.
+  List<String?>? _keys;
+  static const _keySlots = 64;
+  static const _longestKey = 24;
+
+  int _take(int size) {
+    final start = _at;
+    if (size > _end - start) throw const FormatException('Truncated message');
+    _at = start + size;
     return start;
   }
 
-  Uint8List bytes() {
-    final length = data.getUint32(take(4));
-    final start = take(length);
-    return Uint8List.sublistView(body, start, start + length);
+  /// A number of items, each of [size] bytes at least.
+  int _count(int size) {
+    final count = _data.getUint32(_take(4));
+    if (count * size > _end - _at) {
+      throw const FormatException('Truncated message');
+    }
+    return count;
   }
 
-  Object? read(int depth) {
+  Object? value(int depth) {
     if (depth > _maxDepth) throw const FormatException('Message is too deep');
-    switch (body[take(1)]) {
+    switch (_bytes[_take(1)]) {
       case _null:
         return null;
       case _false:
@@ -162,26 +185,30 @@ Object? decodeBody(Uint8List body) {
       case _true:
         return true;
       case _int:
-        return data.getInt64(take(8));
+        return _data.getInt64(_take(8));
       case _double:
-        return data.getFloat64(take(8));
+        return _data.getFloat64(_take(8));
       case _string:
-        return utf8.decode(bytes());
-      case _bytes:
-        return Uint8List.fromList(bytes());
+        final length = _count(1);
+        final start = _take(length);
+        return utf8.decoder.convert(_bytes, start, start + length);
+      case _blob:
+        final length = _count(1);
+        final start = _take(length);
+        return _bytes.sublist(start, start + length);
       case _list:
-        final length = data.getUint32(take(4));
-        final list = <Object?>[];
+        final length = _count(1);
+        final list = List<Object?>.filled(length, null, growable: true);
         for (var i = 0; i < length; i++) {
-          list.add(read(depth + 1));
+          list[i] = value(depth + 1);
         }
         return list;
       case _map:
-        final length = data.getUint32(take(4));
+        final length = _count(2);
         final map = <Object?, Object?>{};
         for (var i = 0; i < length; i++) {
-          final key = read(depth + 1);
-          map[key] = read(depth + 1);
+          final key = _key() ?? value(depth + 1);
+          map[key] = value(depth + 1);
         }
         return map;
       default:
@@ -189,40 +216,82 @@ Object? decodeBody(Uint8List body) {
     }
   }
 
-  final message = read(0);
-  if (offset != body.length) throw const FormatException('Trailing data');
-  return message;
+  /// Reads a key if it is a short text in ASCII, else reads nothing.
+  String? _key() {
+    final at = _at;
+    if (_end - at < 5 || _bytes[at] != _string) return null;
+    final length = _data.getUint32(at + 1);
+    final start = at + 5;
+    if (length > _longestKey || length > _end - start) return null;
+    final end = start + length;
+    var hash = length;
+    for (var i = start; i < end; i++) {
+      final unit = _bytes[i];
+      if (unit >= 0x80) return null;
+      hash = (hash * 31 + unit) & 0xffffff;
+    }
+    final keys = _keys ??= List.filled(_keySlots, null);
+    final slot = (hash ^ hash >> 6) & (_keySlots - 1);
+    _at = end;
+    final known = keys[slot];
+    if (known != null && _same(known, start, length)) return known;
+    return keys[slot] = String.fromCharCodes(_bytes, start, end);
+  }
+
+  bool _same(String key, int start, int length) {
+    if (key.length != length) return false;
+    for (var i = 0; i < length; i++) {
+      if (key.codeUnitAt(i) != _bytes[start + i]) return false;
+    }
+    return true;
+  }
 }
 
 /// Splits a byte stream into messages.
 class FrameParser {
-  var _buffer = Uint8List(4);
+  final _header = Uint8List(4);
+
+  /// What came of a frame that goes on in the next chunk; null while that is
+  /// its [_header].
+  Uint8List? _body;
   var _filled = 0;
-  var _inBody = false;
 
   void add(List<int> chunk, void Function(Object? message) onMessage) {
-    var offset = 0;
-    while (offset < chunk.length) {
-      final left = chunk.length - offset;
-      final missing = _buffer.length - _filled;
+    final bytes = chunk is Uint8List ? chunk : Uint8List.fromList(chunk);
+    var at = 0;
+    while (at < bytes.length) {
+      final body = _body;
+      final into = body ?? _header;
+      final left = bytes.length - at;
+      final missing = into.length - _filled;
       final count = left < missing ? left : missing;
-      _buffer.setRange(_filled, _filled + count, chunk, offset);
+      into.setRange(_filled, _filled + count, bytes, at);
       _filled += count;
-      offset += count;
-      if (_filled < _buffer.length) return;
+      at += count;
+      if (_filled < into.length) return;
 
-      final complete = _buffer;
       _filled = 0;
-      if (_inBody) {
-        _inBody = false;
-        _buffer = Uint8List(4);
-        onMessage(decodeBody(complete));
+      if (body != null) {
+        _body = null;
+        onMessage(decodeBody(body));
+        continue;
+      }
+      final size = _frameSize(into);
+      // Most frames are whole in a chunk, and need no copy.
+      if (size <= bytes.length - at) {
+        final start = at;
+        at += size;
+        onMessage(decodeBody(bytes, start, at));
       } else {
-        final size = decodeFrameSize(complete);
-        if (size == 0) throw const FormatException('Empty frame');
-        _inBody = true;
-        _buffer = Uint8List(size);
+        _body = Uint8List(size);
       }
     }
+  }
+
+  static int _frameSize(Uint8List header) {
+    final size = ByteData.sublistView(header).getUint32(0);
+    if (size > maxFrameSize) throw const FormatException('Frame is too large');
+    if (size == 0) throw const FormatException('Empty frame');
+    return size;
   }
 }

@@ -1,10 +1,10 @@
 import 'package:lua_plugins_core/lua_plugins_core.dart';
 
 /// Build the worker in packages/lua_plugins first:
-/// dart build cli --target bin/plugin_worker.dart -o build/worker
+/// dart run lua_plugins:build_worker build/plugin_worker
 Future<void> main() async {
   final plugin = await WorkerPlugin.start(
-    const PluginWorker('../lua_plugins/build/worker/bundle/bin/plugin_worker'),
+    const PluginWorker('../lua_plugins/build/plugin_worker'),
     PluginSource(PluginManifest(id: 'greeter', version: '1.0.0'), {
       'main': """
         host.on("hello", function(who)
