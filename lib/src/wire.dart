@@ -47,6 +47,13 @@ Uint8List encodeFrame(Object? message) {
     return start;
   }
 
+  // `out[reserve(1)] = x` would write to the buffer that was there before it
+  // grew: Dart takes `out` first.
+  void byte(int value) {
+    final at = reserve(1);
+    out[at] = value;
+  }
+
   void header(int tag, int count) {
     final at = reserve(5);
     out[at] = tag;
@@ -75,9 +82,9 @@ Uint8List encodeFrame(Object? message) {
     if (depth > _maxDepth) throw ArgumentError('value is nested too deeply');
     switch (value) {
       case null:
-        out[reserve(1)] = _null;
+        byte(_null);
       case bool():
-        out[reserve(1)] = value ? _true : _false;
+        byte(value ? _true : _false);
       case int():
         final at = reserve(9);
         out[at] = _int;
