@@ -46,6 +46,10 @@ class Bench {
                 return answer.future;
               },
               'echo': (args) => args.firstOrNull,
+              'drop': (args) {
+                host.unload(args.first as String);
+                return null;
+              },
               'block': (args) {
                 sleep(const Duration(milliseconds: 700));
                 return 'unblocked';
@@ -577,6 +581,32 @@ void main() {
           bench.forms.single.complete(1);
           await running;
           expect(bench.idle, ['p']);
+        });
+
+        test('a reload while it wakes is what is left', () async {
+          await host.load(
+            plugin('host.form() host.on("e", function() return 1 end)'),
+            start: false,
+          );
+          final woken = host.emitTo('p', 'e');
+          await until(() => bench.forms.length == 1);
+          await host.reload(
+            'p',
+            plugin('host.on("e", function() return 2 end)'),
+          );
+          bench.forms.single.complete(null);
+          expect((await woken).value, 2);
+          expect(await ask('e'), 2);
+          expect(bench.contexts.where((c) => !c.ended), hasLength(1));
+        });
+
+        test('a handler may unload a plugin during a broadcast', () async {
+          await host.load(
+            plugin('host.on("e", function() host.drop("q") return 1 end)'),
+          );
+          await host.load(plugin('host.on("e", function() end)', id: 'q'));
+          expect(await host.emit('e'), {'p': 1});
+          expect(host.plugins.map((p) => p.manifest.id), ['p']);
         });
 
         test('a plugin loaded asleep has no copy until asked', () async {

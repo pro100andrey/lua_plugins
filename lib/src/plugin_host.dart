@@ -110,6 +110,11 @@ class Plugin {
               run.end();
               throw LuaException('plugin was unloaded');
             }
+            // A reload was there first: its copy is the newer one.
+            if (_run case final newer?) {
+              run.end();
+              return newer;
+            }
             return _run = run;
           },
           onError: (Object e, StackTrace s) {
@@ -480,8 +485,9 @@ class PluginHost {
   Future<Map<String, Object?>> emit(String event, [Object? payload]) async {
     // All are on their way before the first is awaited.
     final sent = <(Plugin, Future<EmitResult>)>[];
-    for (final plugin in _plugins.values) {
-      if (plugin.state == PluginState.asleep) continue;
+    // A copy: in-process, a handler runs as it is sent and may unload.
+    for (final plugin in _plugins.values.toList(growable: false)) {
+      if (!plugin._loaded || plugin.state == PluginState.asleep) continue;
       // Nothing is made for a plugin that does not listen.
       if (plugin._run case final run? when !run.handles(event)) continue;
       sent.add((plugin, plugin._deliver(event, payload, null)));
