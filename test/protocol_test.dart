@@ -27,7 +27,11 @@ void main() {
         final process = await Process.start(
           '$workerPath$exe',
           const [],
-          environment: const {},
+          // As the host starts it: Windows refuses an environment of nothing.
+          environment: {
+            if (Platform.isWindows)
+              'SystemRoot': Platform.environment['SystemRoot'] ?? '',
+          },
           includeParentEnvironment: false,
         );
         process.stdin.done.ignore();

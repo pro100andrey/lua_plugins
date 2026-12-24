@@ -17,6 +17,7 @@
 #include <sddl.h>
 #include <userenv.h>
 #include <wchar.h>
+#include <winternl.h>
 #define LB_EXPORT __declspec(dllexport)
 #else
 #include <unistd.h>
@@ -351,6 +352,29 @@ static PSID new_container(void) {
   return sid;
 }
 
+typedef LONG(NTAPI *create_token)(PHANDLE, HANDLE, ACCESS_MASK,
+                                 POBJECT_ATTRIBUTES, PSID, ULONG,
+                                 PSID_AND_ATTRIBUTES, ULONG, PHANDLE);
+
+/* The token of this process, confined to the container. CreateProcess makes
+   one too, from PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, but only for a
+   container with a profile: a folder and registry keys that would be left
+   behind each time a worker is killed. */
+static HANDLE new_token(PSID container) {
+  HANDLE own, token = NULL;
+  OBJECT_ATTRIBUTES attributes;
+  create_token create = (create_token)(void *)GetProcAddress(
+      GetModuleHandleW(L"ntdll.dll"), "NtCreateLowBoxToken");
+  if (!create || !OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &own))
+    return NULL;
+  InitializeObjectAttributes(&attributes, NULL, 0, NULL, NULL);
+  if (create(&token, own, TOKEN_ALL_ACCESS, &attributes, container, 0, NULL, 0,
+             NULL) < 0)
+    token = NULL;
+  CloseHandle(own);
+  return token;
+}
+
 static HANDLE new_job(void) {
   HANDLE job = CreateJobObjectW(NULL, NULL);
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
@@ -375,9 +399,9 @@ static void run_in_container(void) {
   if (!allow_reading(directory)) return;
 
   HANDLE job = new_job();
-  SECURITY_CAPABILITIES container = {0};
-  container.AppContainerSid = new_container();
-  if (!job || !container.AppContainerSid) return;
+  PSID container = new_container();
+  HANDLE token = container ? new_token(container) : NULL;
+  if (!job || !token) return;
 
   STARTUPINFOEXW startup = {0};
   startup.StartupInfo.cb = sizeof startup;
@@ -395,14 +419,11 @@ static void run_in_container(void) {
 
   DWORD child_policy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
   SIZE_T size = 0;
-  InitializeProcThreadAttributeList(NULL, 3, 0, &size);
+  InitializeProcThreadAttributeList(NULL, 2, 0, &size);
   startup.lpAttributeList = malloc(size);
   if (!startup.lpAttributeList ||
-      !InitializeProcThreadAttributeList(startup.lpAttributeList, 3, 0,
+      !InitializeProcThreadAttributeList(startup.lpAttributeList, 2, 0,
                                          &size) ||
-      !UpdateProcThreadAttribute(startup.lpAttributeList, 0,
-                                 PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-                                 &container, sizeof container, NULL, NULL) ||
       !UpdateProcThreadAttribute(startup.lpAttributeList, 0,
                                  PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles,
                                  sizeof handles, NULL, NULL) ||
@@ -415,10 +436,10 @@ static void run_in_container(void) {
   wchar_t *command = _wcsdup(GetCommandLineW());
   PROCESS_INFORMATION process;
   if (!command ||
-      !CreateProcessW(executable, command, NULL, NULL, TRUE,
-                      EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED |
-                          DETACHED_PROCESS,
-                      NULL, NULL, &startup.StartupInfo, &process))
+      !CreateProcessAsUserW(token, executable, command, NULL, NULL, TRUE,
+                            EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED |
+                                DETACHED_PROCESS,
+                            NULL, NULL, &startup.StartupInfo, &process))
     return;
   if (!AssignProcessToJobObject(job, process.hProcess)) {
     TerminateProcess(process.hProcess, 1);
