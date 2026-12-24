@@ -68,12 +68,15 @@ LB_EXPORT void lb_alarm(int seconds) {
  */
 
 #if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <sched.h>
 #include <stddef.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
@@ -91,18 +94,71 @@ LB_EXPORT void lb_alarm(int seconds) {
 #define ALLOW(name)                                        \
   BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_##name, 0, 1), \
       RETURN(SECCOMP_RET_ALLOW)
-/* Allows the call only if the bit is set (or only if it is clear) in an
-   argument. Both architectures are little-endian: this is the low word. */
-#define ALLOW_IF_SET(name, arg, bit)                          \
-  BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_##name, 0, 4),     \
-      LOAD(args[arg]),                                        \
-      BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, (bit), 0, 1),      \
-      RETURN(SECCOMP_RET_ALLOW), DENY(EPERM)
+/* Allows the call only if the bit is clear in an argument. Both
+   architectures are little-endian: this is the low word. */
 #define ALLOW_IF_CLEAR(name, arg, bit)                        \
   BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_##name, 0, 4),     \
       LOAD(args[arg]),                                        \
       BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, (bit), 1, 0),      \
       RETURN(SECCOMP_RET_ALLOW), DENY(EPERM)
+
+#ifndef CLONE_NEWCGROUP
+#define CLONE_NEWCGROUP 0x02000000
+#endif
+#define NAMESPACE_FLAGS                                                 \
+  (CLONE_NEWNS | CLONE_NEWCGROUP | CLONE_NEWUTS | CLONE_NEWIPC |        \
+   CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET)
+
+#define MAX_DESCRIPTORS 4096
+
+/*
+ * Closes what the host process left open: a descriptor opened without
+ * FD_CLOEXEC would stay usable inside the sandbox. Kept are stdin, stdout,
+ * stderr, what the Dart VM polls with, and pipes that have both ends here.
+ */
+static int close_inherited(void) {
+  static struct {
+    int fd;
+    int pipe;
+    unsigned long inode;
+    int mode;
+  } open_fds[MAX_DESCRIPTORS];
+  int count = 0;
+  DIR *directory = opendir("/proc/self/fd");
+  if (!directory) return 0;
+  struct dirent *entry;
+  while ((entry = readdir(directory))) {
+    int fd = atoi(entry->d_name);
+    if (entry->d_name[0] == '.' || fd <= 2 || fd == dirfd(directory)) continue;
+    char path[64], target[64];
+    snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
+    ssize_t length = readlink(path, target, sizeof target - 1);
+    if (length < 0) continue;
+    target[length] = 0;
+    if (!strcmp(target, "anon_inode:[eventpoll]") ||
+        !strcmp(target, "anon_inode:[eventfd]") ||
+        !strcmp(target, "anon_inode:[timerfd]"))
+      continue;
+    if (count == MAX_DESCRIPTORS) {
+      closedir(directory);
+      return 0;
+    }
+    open_fds[count].fd = fd;
+    open_fds[count].pipe = sscanf(target, "pipe:[%lu]", &open_fds[count].inode);
+    open_fds[count].mode = fcntl(fd, F_GETFL) & O_ACCMODE;
+    count++;
+  }
+  closedir(directory);
+  for (int i = 0; i < count; i++) {
+    int keep = 0;
+    for (int j = 0; j < count && !keep; j++)
+      keep = open_fds[i].pipe == 1 && open_fds[j].pipe == 1 &&
+             open_fds[i].inode == open_fds[j].inode &&
+             open_fds[i].mode != open_fds[j].mode;
+    if (!keep) close(open_fds[i].fd);
+  }
+  return 1;
+}
 
 /* seccomp, for all threads. Also blocks signals and executable memory. */
 LB_EXPORT int lb_sandbox(void) {
@@ -113,17 +169,35 @@ LB_EXPORT int lb_sandbox(void) {
       LOAD(nr),
 
       ALLOW(read), ALLOW(write), ALLOW(readv), ALLOW(writev), ALLOW(close),
-      ALLOW(fstat), ALLOW(lseek), ALLOW(fcntl), ALLOW(pipe2), ALLOW(ppoll),
+      ALLOW(fstat), ALLOW(lseek), ALLOW(pipe2), ALLOW(ppoll),
       ALLOW(epoll_create1), ALLOW(epoll_ctl), ALLOW(epoll_pwait),
       ALLOW(eventfd2), ALLOW(timerfd_create), ALLOW(timerfd_settime),
+
+      /* Only the flags of a descriptor. F_SETOWN with F_SETSIG would make the
+         kernel send any signal to any process of the user. */
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_fcntl, 0, 9),
+      LOAD(args[1]),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, F_DUPFD, 5, 0),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, F_DUPFD_CLOEXEC, 4, 0),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, F_GETFD, 3, 0),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, F_SETFD, 2, 0),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, F_GETFL, 1, 0),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, F_SETFL, 0, 1),
+      RETURN(SECCOMP_RET_ALLOW),
+      DENY(EPERM),
 
       ALLOW(munmap), ALLOW(mremap), ALLOW(madvise), ALLOW(brk),
       ALLOW_IF_CLEAR(mmap, 2, PROT_EXEC),
       ALLOW_IF_CLEAR(mprotect, 2, PROT_EXEC),
 
-      /* Threads only. clone3 keeps its flags in memory, where a filter cannot
-         see them; ENOSYS makes libc fall back to clone. */
-      ALLOW_IF_SET(clone, 0, CLONE_THREAD),
+      /* Threads only, in no new namespace. clone3 keeps its flags in memory,
+         where a filter cannot see them; ENOSYS makes libc fall back. */
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone, 0, 5),
+      LOAD(args[0]),
+      BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, NAMESPACE_FLAGS, 2, 0),
+      BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, CLONE_THREAD, 0, 1),
+      RETURN(SECCOMP_RET_ALLOW),
+      DENY(EPERM),
       BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone3, 0, 1),
       DENY(ENOSYS),
       ALLOW(futex), ALLOW(set_robust_list), ALLOW(sched_yield),
@@ -151,6 +225,7 @@ LB_EXPORT int lb_sandbox(void) {
       DENY(EPERM),
   };
   struct sock_fprog program = {sizeof filter / sizeof *filter, filter};
+  if (!close_inherited()) return 0;
   if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return 0;
   return syscall(__NR_seccomp, SECCOMP_SET_MODE_FILTER,
                  SECCOMP_FILTER_FLAG_TSYNC, &program) == 0;

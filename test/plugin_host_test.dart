@@ -323,26 +323,58 @@ void main() {
       }
     }, testOn: 'linux');
 
-    test('sandbox blocks files, network, processes and signals', () async {
+    test('the sandbox blocks what a hijacked worker would try', () async {
       host = createHost(null);
       final dir = await Directory.systemTemp.createTemp('lua_probe');
       addTearDown(() => dir.delete(recursive: true));
-      await File(p.join(dir.path, 'secret')).writeAsString('x');
+      final secret = File(p.join(dir.path, 'secret'));
+      await secret.writeAsString('x');
       final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(server.close);
       server.listen((socket) => socket.destroy());
 
-      Future<String> probe(String mode) async {
-        final result = await Process.run('$probePath$exe', [
+      Future<(String, int?)> probe(String mode) async {
+        final doomed = Platform.isLinux
+            ? await Process.start('sleep', ['60'])
+            : null;
+        addTearDown(() => doomed?.kill(ProcessSignal.sigkill));
+        final arguments = [
           mode, dir.path, '${server.port}', '$pid', //
-        ]);
-        return '${result.stdout}${result.stderr}'.trim();
+          if (doomed != null) '${doomed.pid}',
+        ];
+        // On Linux with a descriptor that the parent left open.
+        final result = await (Platform.isLinux
+            ? Process.run('/bin/sh', [
+                '-c', 'exec 7<"\$1"; shift; exec "\$0" "\$@"', //
+                probePath, secret.path, ...arguments,
+              ])
+            : Process.run('$probePath$exe', arguments));
+        final code = await doomed?.exitCode.timeout(
+          const Duration(milliseconds: 500),
+          onTimeout: () => 0,
+        );
+        return ('${result.stdout}${result.stderr}'.trim(), code);
       }
 
       // Without the sandbox everything works, so a failure proves something.
+      final (free, killed) = await probe('free');
       final signal = Platform.isWindows ? '' : ' signal';
-      expect(await probe('free'), 'worked: read write list connect run$signal');
-      expect(await probe('sandboxed'), 'worked:');
+      expect(free, startsWith('worked: read write list connect run$signal'));
+      if (Platform.isLinux) {
+        final worked = free.split(' ').toSet();
+        // A system may have io_uring turned off for everyone.
+        expect(
+          worked,
+          containsAll([
+            'inherited', 'proc', 'socket', 'ptrace', 'memfd', 'prctl', //
+            'pidfd', 'unshare', 'namespace', 'exec-memory', 'fcntl-signal',
+          ]),
+        );
+        expect(killed, -9);
+      }
+      final (sandboxed, spared) = await probe('sandboxed');
+      expect(sandboxed, 'worked:');
+      if (Platform.isLinux) expect(spared, 0);
     });
 
     for (final (name, output) in [
