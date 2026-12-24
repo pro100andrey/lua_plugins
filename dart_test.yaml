@@ -1,0 +1,2 @@
+# The test files build the worker: two builds of one package at once break.
+concurrency: 1

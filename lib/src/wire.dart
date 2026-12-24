@@ -15,10 +15,11 @@ const _maxDepth = 80; // Lua values may be 64 levels deep, plus the envelope.
 const msgStart = 0; // config
 const msgEmit = 1; // id, event, payload
 const msgReply = 2; // call id, ok, value or error text
+const msgFire = 5; // id, timer
 
 // Worker to host.
 const msgResult = 3; // id (0 for start), value, [[message, traceback], ...]
-const msgCall = 4; // call id, module, function, args
+const msgCall = 4; // call id, request id, module, function, args
 
 const _null = 0;
 const _false = 1;

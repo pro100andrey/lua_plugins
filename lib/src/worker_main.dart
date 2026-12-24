@@ -12,18 +12,46 @@ import 'plugin_instance.dart';
 import 'plugin_source.dart';
 import 'wire.dart';
 
-/// Entry point of the worker executable: runs one plugin, talking to the host
-/// over stdin and stdout.
+/// Entry point of a worker process: runs one plugin, talking to the host over
+/// stdin and stdout. Never returns.
+///
+/// A program that is its own worker calls this before it does anything else:
+/// what it has opened or read by then stays within reach of the sandbox.
 ///
 /// Everything the worker waits for arrives on stdin, so it blocks there
 /// instead of using the event loop. That lets a synchronous host function be
 /// called from any place in Lua, as it can be in-process.
 Future<void> runPluginWorker() async {
+  if (!luaAvailable) {
+    stderr.writeln('the Lua library of lua_plugins is missing');
+    await stderr.flush();
+    exit(70);
+  }
   // The VM allocates executable memory for the first native callback, which the
   // sandbox forbids. Later callbacks reuse it.
   LuaRuntime().dispose();
   final sandboxed = lb_sandbox() != 0;
   await _Worker(sandboxed).run();
+}
+
+/// The [PluginPort] of the host, reached by synchronous calls.
+class _RemotePort implements PluginPort {
+  _RemotePort(this._call);
+
+  final void Function(String name, List<Object?> args) _call;
+
+  @override
+  void print(String text) => _call('print', [text]);
+
+  @override
+  void subscribe(String pattern) => _call('on', [pattern]);
+
+  @override
+  void startTimer(int id, num seconds, {required bool repeats}) =>
+      _call('timer', [id, seconds, repeats]);
+
+  @override
+  void stopTimer(int id) => _call('cancel', [id]);
 }
 
 class _Worker {
@@ -36,13 +64,21 @@ class _Worker {
   var _alarmSeconds = 0;
   late LocalPlugin _plugin;
 
+  // A message is done with when its answer is sent: a result, or a call that
+  // the handler now waits for.
+  var _answered = false;
+  Completer<void>? _turn;
+
   Future<void> run() async {
     while (true) {
       final message = _queue.isEmpty ? _receive() : _queue.removeFirst();
       lb_alarm(_alarmSeconds);
+      _answered = false;
       _handle(message);
-      // Let Lua code resumed by the message run before blocking again.
-      await Future<void>(() {});
+      // Lua code resumed by the message runs in microtasks: not to be blocked
+      // by a read before it is through. A Timer would cost an event loop turn
+      // for every message.
+      if (!_answered) await (_turn = Completer<void>()).future;
       lb_alarm(0);
     }
   }
@@ -52,7 +88,9 @@ class _Worker {
       case [msgStart, final Map<Object?, Object?> config]:
         _respond(0, _start(config));
       case [msgEmit, final int id, final String event, final payload]:
-        _respond(id, _plugin.emit(event, payload));
+        _respond(id, _plugin.emit(event, payload, asked: id));
+      case [msgFire, final int id, final int timer]:
+        _respond(id, _plugin.fire(timer, asked: id));
       case [msgReply, final int id, final bool ok, final value]:
         final call = _calls.remove(id)!;
         ok ? call.complete(value) : call.completeError(value as String);
@@ -65,9 +103,11 @@ class _Worker {
     if (config['requireSandbox'] == true && !_sandboxed) {
       throw 'the OS sandbox is not available on this system';
     }
-    final timeout = config['timeoutSeconds'] as int;
+    final timeout = Duration(
+      milliseconds: config['timeoutMilliseconds'] as int,
+    );
     // The host kills a stuck worker first; this is for when the host is gone.
-    _alarmSeconds = timeout + 1;
+    _alarmSeconds = (timeout.inMilliseconds / 1000).ceil() + 1;
     lb_alarm(_alarmSeconds);
 
     _plugin = await LocalPlugin.start(
@@ -84,16 +124,25 @@ class _Worker {
           module: {
             for (final MapEntry(key: name as String, value: isAsync as bool)
                 in functions.entries)
-              name: isAsync
-                  ? (args) async => _callAsync(module, name, args)
-                  : (args) => _callSync(module, name, args),
+              name: BoundFunction(
+                isAsync
+                    ? (request, args) =>
+                          _callAsync(request as int, module, name, args)
+                    : (request, args) =>
+                          _callSync(request as int, module, name, args),
+                isAsync: isAsync,
+              ),
           },
       },
       PluginLimits(
         memory: config['memory'] as int,
         instructions: config['instructions'] as int,
+        timeout: timeout,
       ),
-      print: (args) => _callSync('', 'print', args),
+      // No handler is running while the port is told anything that matters.
+      _RemotePort((name, args) => _callSync(0, '@', name, args)),
+      values: (config['values'] as Map).cast(),
+      asked: 0,
     );
     return (value: null, errors: const <LuaException>[]);
   }
@@ -120,22 +169,41 @@ class _Worker {
     } on ArgumentError catch (e) {
       _send(message(null, [LuaException('cannot return the result: $e')]));
     }
+    _endTurn();
   }
 
-  int _sendCall(String module, String name, List<Object?> args) {
+  void _endTurn() {
+    _answered = true;
+    _turn?.complete();
+    _turn = null;
+  }
+
+  int _sendCall(int request, String module, String name, List<Object?> args) {
     final id = _nextCall++;
-    _send([msgCall, id, module, name, args]);
+    _send([msgCall, id, request, module, name, args]);
     return id;
   }
 
-  Future<Object?> _callAsync(String module, String name, List<Object?> args) {
+  Future<Object?> _callAsync(
+    int request,
+    String module,
+    String name,
+    List<Object?> args,
+  ) {
     final completer = Completer<Object?>();
-    _calls[_sendCall(module, name, args)] = completer;
+    _calls[_sendCall(request, module, name, args)] = completer;
+    _endTurn();
     return completer.future;
   }
 
-  Object? _callSync(String module, String name, List<Object?> args) {
-    final id = _sendCall(module, name, args);
+  Object? _callSync(
+    int request,
+    String module,
+    String name,
+    List<Object?> args,
+  ) {
+    final id = _sendCall(request, module, name, args);
+    lb_alarm(0);
     while (true) {
       final message = _receive();
       if (message case [
@@ -144,29 +212,46 @@ class _Worker {
         final bool ok,
         final value,
       ] when reply == id) {
+        lb_alarm(_alarmSeconds);
         return ok ? value : throw value as String;
       }
       _queue.add(message);
     }
   }
 
+  // Kept from message to message: one buffer for both ways.
+  var _size = 4096;
+  late var _buffer = calloc<Uint8>(_size);
+  late var _view = _buffer.asTypedList(_size);
+
+  void _reserve(int size) {
+    if (size <= _size && (_size <= _keep || size > _keep)) return;
+    calloc.free(_buffer);
+    _size = size > 4096 ? size : 4096;
+    _buffer = calloc<Uint8>(_size);
+    _view = _buffer.asTypedList(_size);
+  }
+
+  /// A larger buffer is given back with the next small message.
+  static const _keep = 1 << 16;
+
   List<Object?> _receive() {
     final size = decodeFrameSize(_read(4));
     return decodeBody(_read(size)) as List<Object?>;
   }
 
-  Uint8List _read(int size) => using((arena) {
-    final data = arena<Uint8>(size);
-    if (lb_read(data, size) == 0) exit(0); // The host closed the pipe.
-    return Uint8List.fromList(data.asTypedList(size));
-  });
+  /// A view of the buffer, good until the next read or write.
+  Uint8List _read(int size) {
+    _reserve(size);
+    // The host closed the pipe.
+    if (lb_read(_buffer, size) == 0) exit(0);
+    return Uint8List.sublistView(_view, 0, size);
+  }
 
   void _send(List<Object?> message) {
     final frame = encodeFrame(message);
-    using((arena) {
-      final data = arena<Uint8>(frame.length);
-      data.asTypedList(frame.length).setAll(0, frame);
-      if (lb_write(data, frame.length) == 0) exit(0);
-    });
+    _reserve(frame.length);
+    _view.setRange(0, frame.length, frame);
+    if (lb_write(_buffer, frame.length) == 0) exit(0);
   }
 }

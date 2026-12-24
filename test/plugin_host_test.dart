@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:lua_plugins/lua_plugins.dart';
@@ -6,39 +5,7 @@ import 'package:lua_plugins/src/wire.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
-const workerPath = 'build/worker/bundle/bin/plugin_worker';
-const probePath = 'build/probe/bundle/bin/sandbox_probe';
-final exe = Platform.isWindows ? '.exe' : '';
-
-Matcher luaError(String text) => throwsA(
-  isA<LuaException>().having((e) => e.message, 'message', contains(text)),
-);
-
-PluginSource plugin(
-  String main, {
-  String id = 'p',
-  String version = '1',
-  Set<String> permissions = const {},
-  Map<String, String> modules = const {},
-}) => PluginSource(
-  PluginManifest(id: id, version: version, permissions: permissions),
-  {'main': main, ...modules},
-);
-
-Future<void> build(String target, String output) async {
-  final result = await Process.run('dart', [
-    'build', 'cli', '--target', target, '-o', output, //
-  ], runInShell: Platform.isWindows);
-  if (result.exitCode != 0) fail('${result.stdout}${result.stderr}');
-}
-
-Future<void> until(bool Function() condition) async {
-  final deadline = DateTime.now().add(const Duration(seconds: 20));
-  while (!condition()) {
-    if (DateTime.now().isAfter(deadline)) fail('condition was not met');
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-  }
-}
+import 'support.dart';
 
 void main() {
   final errors = <String>[];
@@ -249,7 +216,13 @@ void main() {
         await lib.writeAsString('return');
         await lib.writeAsString('return 22');
         await until(() => printed.contains('p: 22'));
-        expect(await host.emit('e'), {'p': 22});
+        // It prints while it loads, a moment before it takes over.
+        var answer = await host.emit('e');
+        for (var i = 0; i < 100 && answer['p'] != 22; i++) {
+          await pause(20);
+          answer = await host.emit('e');
+        }
+        expect(answer, {'p': 22});
 
         await lib.writeAsString('return = broken');
         await until(() => errors.isNotEmpty);
@@ -290,8 +263,9 @@ void main() {
           {
             'requireSandbox': false, 'id': 'p', 'version': '1', //
             'sources': {'main': 'string.rep("", 1e15)'},
-            'modules': <String, Object?>{},
-            'memory': 1 << 24, 'instructions': 1000, 'timeoutSeconds': 1,
+            'values': <String, Object?>{}, 'modules': <String, Object?>{},
+            'memory': 1 << 24, 'instructions': 1000,
+            'timeoutMilliseconds': 1000,
           },
         ]),
       );
@@ -376,6 +350,37 @@ void main() {
       expect(sandboxed, 'worked:');
       if (Platform.isLinux) expect(spared, 0);
     });
+
+    test('a worker keeps no descriptor of its parent', () async {
+      host = createHost(
+        PluginWorker(
+          '/bin/sh',
+          arguments: [
+            '-c',
+            'exec 7<test/sandbox_probe.dart 9<>/dev/zero; exec $workerPath',
+          ],
+        ),
+      );
+      await host.load(plugin(ok));
+      final children = await Process.run('pgrep', [
+        '-P', '$pid', '-f', 'plugin_worker', //
+      ]);
+      final worker = '${children.stdout}'.trim();
+      final kept = {
+        for (final entry in Directory('/proc/$worker/fd').listSync())
+          int.parse(p.basename(entry.path)): Link(entry.path).targetSync(),
+      };
+      expect(kept.keys, containsAll([0, 1, 2]));
+      for (final MapEntry(key: fd, value: target) in kept.entries) {
+        if (fd <= 2) continue;
+        expect(
+          target,
+          matches(r'^(pipe:|anon_inode:\[(eventpoll|eventfd|timerfd)\])'),
+          reason: '$fd',
+        );
+      }
+      expect(await host.emit('e'), {'p': 'ok'});
+    }, testOn: 'linux');
 
     for (final (name, output) in [
       ('an oversized frame', r'\377\377\377\377'),

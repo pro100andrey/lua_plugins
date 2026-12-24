@@ -1,8 +1,16 @@
+import 'dart:async';
+
 import 'lua_runtime.dart';
 import 'plugin_source.dart';
 import 'rate_limit.dart';
 
-/// The plugin a module is built for and what it was granted.
+/// A [HostFunction] that is also given what the request behind the calling
+/// handler was sent with (`PluginHost.emitTo`), or null: who to ask back.
+typedef AskingFunction =
+    FutureOr<Object?> Function(Object? asked, List<Object?> args);
+
+/// The plugin a module is built for and what it was granted. One for each
+/// running copy of the plugin.
 class PluginContext {
   PluginContext(this.manifest, this.granted);
 
@@ -11,7 +19,39 @@ class PluginContext {
   /// Permissions that were both declared and approved.
   final Set<String> granted;
 
+  final _onEnd = <void Function()>[];
+  var _ended = false;
+
   String get id => manifest.id;
+
+  /// Whether this copy of the plugin is gone.
+  bool get ended => _ended;
+
+  /// Runs [action] when this copy ends: on sleep, crash, unload and reload.
+  /// What it started for the plugin, such as a program, is stopped here.
+  void onEnd(void Function() action) {
+    if (_ended) {
+      action();
+    } else {
+      _onEnd.add(action);
+    }
+  }
+
+  /// Called by the host. If some actions fail, the first error is thrown.
+  void end() {
+    if (_ended) return;
+    _ended = true;
+    Object? failure;
+    for (final action in _onEnd) {
+      try {
+        action();
+      } catch (e) {
+        failure ??= e;
+      }
+    }
+    _onEnd.clear();
+    if (failure != null) throw failure;
+  }
 
   /// Whether [permission] was granted, as a whole or for some scope.
   bool has(String permission) =>
@@ -25,21 +65,37 @@ class PluginContext {
   };
 }
 
-/// A group of functions visible to plugins as `host.<name>`.
+/// A group of functions visible to plugins as `host.<name>`, or, with the
+/// name `''`, as functions of `host` itself.
+///
+/// A function that returns a [Future] must be declared `async`, or have
+/// `Future<Object?>` as its return type: a worker has to know beforehand.
 class HostModule {
   const HostModule(
     this.name,
-    this.functions, {
+    Map<String, HostFunction> Function(PluginContext plugin) this.functions, {
     this.permission,
     this.rateLimit,
     this.onDispose,
-  });
+  }) : asking = null;
+
+  /// A module whose functions are told who asked.
+  const HostModule.asking(
+    this.name,
+    Map<String, AskingFunction> Function(PluginContext plugin) this.asking, {
+    this.permission,
+    this.rateLimit,
+    this.onDispose,
+  }) : functions = null;
 
   final String name;
 
-  /// Called for every loaded version of a plugin, as permissions may change.
-  /// State that must survive a reload belongs outside, keyed by plugin id.
-  final Map<String, HostFunction> Function(PluginContext plugin) functions;
+  /// Called for every running copy of a plugin, as permissions may change.
+  /// State that must survive belongs outside, keyed by plugin id.
+  final Map<String, HostFunction> Function(PluginContext plugin)? functions;
+
+  /// In place of [functions], see [HostModule.asking].
+  final Map<String, AskingFunction> Function(PluginContext plugin)? asking;
 
   /// What a plugin must be granted; null means always available.
   final String? permission;
