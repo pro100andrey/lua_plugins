@@ -319,8 +319,8 @@ void main() {
           mode, dir.path, '${server.port}', '$pid', //
           if (doomed != null) '${doomed.pid}',
         ];
-        // On Linux with a descriptor that the parent left open.
-        final result = await (Platform.isLinux
+        // With a descriptor that the parent left open.
+        final result = await (!Platform.isWindows
             ? Process.run('/bin/sh', [
                 '-c', 'exec 7<"\$1"; shift; exec "\$0" "\$@"', //
                 probePath, secret.path, ...arguments,
@@ -349,6 +349,7 @@ void main() {
         );
         expect(killed, -9);
       }
+      if (Platform.isMacOS) expect(free, contains(' inherited service'));
       final (sandboxed, spared) = await probe('sandboxed');
       // After that line Dart on Windows complains that it got no pipe for the
       // program it was to run.

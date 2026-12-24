@@ -235,15 +235,51 @@ LB_EXPORT int lb_sandbox(void) {
 #elif defined(__APPLE__)
 #include <TargetConditionals.h>
 #if TARGET_OS_OSX
+#include <libproc.h>
 #include <sandbox.h>
+#include <sys/proc_info.h>
 
 /* Deprecated since 10.8 without a replacement for command line programs. */
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 
+/*
+ * Closes what the host process left open: the sandbox forbids to open a file,
+ * not to use one that is. Kept are stdin, stdout, stderr, the queues that the
+ * Dart VM waits on, and pipes that have both ends here.
+ */
+static int close_inherited(void) {
+  static struct proc_fdinfo fds[4096];
+  static uint64_t handles[4096], peers[4096];
+  pid_t self = getpid();
+  int size = proc_pidinfo(self, PROC_PIDLISTFDS, 0, fds, sizeof fds);
+  if (size <= 0 || size >= (int)sizeof fds) return 0;
+  int count = size / (int)sizeof *fds;
+  for (int i = 0; i < count; i++) {
+    struct pipe_fdinfo info;
+    if (fds[i].proc_fdtype != PROX_FDTYPE_PIPE) continue;
+    if (proc_pidfdinfo(self, fds[i].proc_fd, PROC_PIDFDPIPEINFO, &info,
+                       sizeof info) != sizeof info)
+      continue;
+    handles[i] = info.pipeinfo.pipe_handle;
+    peers[i] = info.pipeinfo.pipe_peerhandle;
+  }
+  for (int i = 0; i < count; i++) {
+    int keep =
+        fds[i].proc_fd <= 2 || fds[i].proc_fdtype == PROX_FDTYPE_KQUEUE;
+    for (int j = 0; j < count && !keep; j++)
+      keep = peers[i] != 0 && peers[i] == handles[j];
+    if (!keep) close(fds[i].proc_fd);
+  }
+  return 1;
+}
+
+/* A profile written out, with no flags: the named ones, such as "pure
+   computation", are gone from the headers, and a program built with the SDK of
+   macOS 27 is killed for asking for one. */
 LB_EXPORT int lb_sandbox(void) {
   char *error = NULL;
-  if (sandbox_init(kSBXProfilePureComputation, SANDBOX_NAMED, &error) == 0)
-    return 1;
+  if (!close_inherited()) return 0;
+  if (sandbox_init("(version 1)(deny default)", 0, &error) == 0) return 1;
   sandbox_free_error(error);
   return 0;
 }

@@ -2,7 +2,8 @@
 ///
 /// Arguments: `free` or `sandboxed`, a directory with the file `secret`, a
 /// listening TCP port, the id of a process that may be signalled, and on Linux
-/// the id of one that may be killed. There descriptor 7 may be open on a file.
+/// the id of one that may be killed. Descriptor 7 may be open on a file, but on
+/// Windows.
 library;
 
 import 'dart:ffi';
@@ -17,6 +18,7 @@ Future<void> main(List<String> args) async {
   final [mode, directory, port, victim, ...rest] = args;
   // Looked up and allocated before the sandbox: the attempts alone are tried.
   final linux = Platform.isLinux ? _Linux() : null;
+  final mac = Platform.isMacOS ? _Mac() : null;
   // The sandbox must come first, as in the worker. Pipes and sockets that Dart
   // opened earlier would make its event loop spin.
   if (mode == 'sandboxed' && lb_sandbox() == 0) {
@@ -48,6 +50,7 @@ Future<void> main(List<String> args) async {
         }
       },
     ...?linux?.attempts(int.parse(victim), int.parse(rest.single)),
+    ...?mac?.attempts(),
   };
   final worked = <String>[];
   for (final MapEntry(key: name, value: attempt) in attempts.entries) {
@@ -57,6 +60,34 @@ Future<void> main(List<String> args) async {
     } catch (_) {}
   }
   print('worked: ${worked.join(' ')}');
+}
+
+class _Mac {
+  final Pointer<Uint8> _memory = calloc<Uint8>(128);
+  final int Function(int, Pointer<Uint8>, int) _read = DynamicLibrary.process()
+      .lookup<NativeFunction<Long Function(Int, Pointer<Uint8>, Size)>>('read')
+      .asFunction();
+  final int Function(int, int, int) _socket = DynamicLibrary.process()
+      .lookup<NativeFunction<Int Function(Int, Int, Int)>>('socket')
+      .asFunction();
+  final int Function(int, Pointer<Uint8>, int) _connect =
+      DynamicLibrary.process()
+          .lookup<NativeFunction<Int Function(Int, Pointer<Uint8>, Uint32)>>(
+            'connect',
+          )
+          .asFunction();
+
+  static int _check(int result) => result == -1 ? throw 'refused' : result;
+
+  Map<String, Future<void> Function()> attempts() => {
+    'inherited': () async => _check(_read(7, _memory, 1)),
+    // The resolver of names, a service that listens on every Mac.
+    'service': () async {
+      final address = [106, 1, ...'/var/run/mDNSResponder'.codeUnits];
+      _memory.asTypedList(128).setAll(0, address);
+      _check(_connect(_check(_socket(1, 1, 0)), _memory, 106));
+    },
+  };
 }
 
 /// Raw system calls, so that no libc wrapper stands in the way.

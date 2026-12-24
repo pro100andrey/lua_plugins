@@ -9,7 +9,7 @@ over stdin and stdout, and is not trusted by it.
 | a call stuck inside a C function of Lua | `limits.timeout`, then the process is killed |
 | memory | the limit of Lua memory |
 | a hole in Lua itself | the sandbox of the system: no files of the user, no network, no programs |
-| descriptors the application left open | closed before the sandbox (Linux), not inherited (Windows) |
+| descriptors the application left open | closed before the sandbox (Linux, macOS), not inherited (Windows) |
 | secrets in the environment | the worker starts with an empty one |
 | forged messages of a worker | the protocol is checked, who breaks it is killed |
 | a worker that sends and does not read | what waits for it is bounded at 64 MiB |
@@ -30,14 +30,23 @@ over stdin and stdout, and is not trusted by it.
 | Linux arm64 | seccomp | not run |
 | Windows 11 x64 | AppContainer and a job object | by tests |
 | Windows 10 | the same | not run |
-| macOS | Seatbelt (`sandbox_init`) | not run |
+| macOS 26, Apple silicon | Seatbelt (`sandbox_init`) | by tests |
+| macOS on Intel, or older | the same | not run |
 
 **Do not rely on the sandbox of a system where `dart test` has not passed.** The
 test `the sandbox blocks what a hijacked worker would try` really tries what is
 forbidden: files, `/proc`, the network and sockets, programs, signals (by
 `fcntl` too), `ptrace`, `io_uring`, `memfd`, `prctl`, namespaces, executable
 memory, and inherited descriptors. What is tried on Windows is files, the
-network, and programs.
+network, and programs; on macOS signals, a service of the system, and inherited
+descriptors too.
+
+On macOS:
+
+- The sandbox is one profile that denies everything. Apple calls `sandbox_init`
+  deprecated and offers nothing in its place to programs that are not apps.
+- A hijacked worker can still make memory executable, which the sandbox of Linux
+  forbids. It gains no right by that, but holes are easier to use.
 
 On Windows:
 
