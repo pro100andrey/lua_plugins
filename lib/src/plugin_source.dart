@@ -9,6 +9,7 @@ class PluginManifest {
     required this.id,
     required this.version,
     this.permissions = const {},
+    this.fields = const {},
   }) {
     if (!_validId.hasMatch(id)) throw FormatException('Invalid plugin id', id);
   }
@@ -16,13 +17,18 @@ class PluginManifest {
   factory PluginManifest.parse(String json) {
     if (jsonDecode(json)
         case {'id': final String id, 'version': final String version} &&
-            final Map<String, Object?> fields) {
-      final permissions = fields['permissions'] ?? const <Object?>[];
+            final Map<String, Object?> all) {
+      final permissions = all['permissions'] ?? const <Object?>[];
       if (permissions is List && permissions.every((e) => e is String)) {
         return PluginManifest(
           id: id,
           version: version,
           permissions: {...permissions.cast<String>()},
+          fields: {
+            for (final MapEntry(:key, :value) in all.entries)
+              if (!const {'id', 'version', 'permissions'}.contains(key))
+                key: value,
+          },
         );
       }
     }
@@ -30,7 +36,7 @@ class PluginManifest {
   }
 
   // Lower case only: ids name files, and some file systems ignore case.
-  static final _validId = RegExp(r'^[a-z0-9_-]{1,64}$');
+  static final _validId = RegExp(r'^[a-z][a-z0-9_-]{0,63}$');
 
   final String id;
   final String version;
@@ -38,10 +44,14 @@ class PluginManifest {
   /// Names that modules ask for, such as `storage`, or names with a scope,
   /// such as `http:example.com`.
   final Set<String> permissions;
+
+  /// All other fields of `plugin.json`, as they are. What they mean is for the
+  /// application.
+  final Map<String, Object?> fields;
 }
 
 /// A manifest and the Lua modules of a plugin. The module `main` is run when
-/// the plugin is loaded; the others are available through `require`.
+/// the plugin is started; the others are available through `require`.
 class PluginSource {
   PluginSource(this.manifest, this.modules) {
     if (!modules.containsKey('main')) {
@@ -50,6 +60,7 @@ class PluginSource {
   }
 
   static const _maxSize = 4 * 1024 * 1024;
+  static const _maxManifest = 64 * 1024;
 
   final PluginManifest manifest;
 
@@ -77,6 +88,9 @@ class PluginSource {
       if (file is! File) continue;
       final path = p.relative(file.path, from: directory);
       if (path == 'plugin.json') {
+        if (await file.length() > _maxManifest) {
+          throw FormatException('plugin.json is over $_maxManifest bytes');
+        }
         manifest = await readFile(file);
       } else if (p.extension(path) == '.lua') {
         final name = p.split(p.withoutExtension(path)).join('.');
