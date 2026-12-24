@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:lua_plugins/lua_plugins.dart';
 import 'package:lua_plugins/src/api/http.dart' show isPublicAddress;
-import 'package:lua_plugins/src/wire.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -96,7 +95,7 @@ void main() {
     });
 
     test('writes changes together, after a delay', () async {
-      final file = File(p.join(dir.path, 'plugin-p.data'));
+      final file = File(p.join(dir.path, 'plugin-p.json'));
       createHost([
         storageModule(dir.path, saveDelay: const Duration(seconds: 1)),
       ]);
@@ -109,7 +108,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
       final written = file.lastModifiedSync();
-      expect(decodeBody(file.readAsBytesSync()), {'k': 49});
+      expect(jsonDecode(file.readAsStringSync()), {'k': 49});
 
       // Nothing new to write.
       host.dispose();
@@ -130,12 +129,55 @@ void main() {
 
       File(blocked).deleteSync();
       host.dispose();
-      final file = File(p.join(blocked, 'plugin-p.data'));
-      expect(decodeBody(file.readAsBytesSync()), {'a': 1});
+      final file = File(p.join(blocked, 'plugin-p.json'));
+      expect(jsonDecode(file.readAsStringSync()), {'a': 1});
+    });
+
+    test('is JSON where the host wants it, saved at sleep', () async {
+      final file = File(p.join(dir.path, 'p', 'storage.json'));
+      createHost([
+        storageModule(
+          dir.path,
+          saveDelay: const Duration(hours: 1),
+          file: (id) => File(p.join(dir.path, id, 'storage.json')),
+        ),
+      ]);
+      await host.load(plugin(setAndList, permissions: {'storage'}));
+      await emit([
+        'k',
+        {'a': true},
+      ]);
+      expect(file.existsSync(), isFalse);
+      expect(await host.sleep('p'), isTrue);
+      expect(jsonDecode(file.readAsStringSync()), {
+        'k': {'a': true},
+      });
+    });
+
+    test('takes what JSON holds and counts its bytes', () async {
+      createHost([storageModule(dir.path, quota: 100)]);
+      await host.load(
+        plugin(
+          '''
+          local refused = {}
+          local t = {}
+          t[5] = 1
+          for _, value in ipairs({"\\255", {s = "\\255"}, {"\\255"}, t, 0/0}) do
+            local ok, e = pcall(host.storage.set, "k", value)
+            refused[#refused + 1] = not ok and e:match("cannot be stored") ~= nil
+          end
+          host.storage.set("k", string.rep("ж", 10))
+          refused[#refused + 1] = host.storage.usage().used
+          return refused''',
+          permissions: {'storage'},
+        ),
+      );
+      // "k" and twenty bytes of text, each in quotes.
+      expect(await emit(), [true, true, true, true, true, 25]);
     });
 
     test('reports a damaged file', () async {
-      File(p.join(dir.path, 'plugin-p.data')).writeAsStringSync('garbage');
+      File(p.join(dir.path, 'plugin-p.json')).writeAsStringSync('garbage');
       createHost([storageModule(dir.path)]);
       await host.load(
         plugin('return host.storage.get("k")', permissions: {'storage'}),

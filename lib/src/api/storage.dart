@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
@@ -16,16 +18,21 @@ import '../wire.dart';
 /// host.storage.usage()            -- { used = bytes, quota = bytes }
 /// ```
 ///
-/// Keys are strings, values are anything but functions. [quota] counts the
-/// encoded size of keys and values.
+/// Keys are strings, values are what JSON holds: an empty table is kept as an
+/// object. [quota] counts the bytes of keys and values as JSON.
 ///
 /// Changes are written together, [saveDelay] after the first one, and when the
-/// host is disposed. A crash of the application loses what was not written yet.
+/// running copy of the plugin ends. A crash of the application loses what was
+/// not written yet.
+///
+/// The file of a plugin is `plugin-<id>.json` in [directory], or what [file]
+/// gives for its id.
 HostModule storageModule(
   String directory, {
   int quota = 1024 * 1024,
   Duration saveDelay = const Duration(milliseconds: 500),
   RateLimit rateLimit = const RateLimit(200, perSecond: 50),
+  File Function(String id)? file,
 }) {
   if (quota > maxFrameSize ~/ 2) throw ArgumentError.value(quota, 'quota');
   final stores = <String, _Store>{};
@@ -50,10 +57,12 @@ HostModule storageModule(
       // The old and the new version of a reloaded plugin share one store.
       final store = stores[plugin.id] ??= _Store(
         // The prefix avoids names that Windows reserves, such as "con".
-        File(p.join(directory, 'plugin-${plugin.id}.data')),
+        file?.call(plugin.id) ??
+            File(p.join(directory, 'plugin-${plugin.id}.json')),
         quota,
         saveDelay,
       );
+      plugin.onEnd(store.flush);
       return {
         'get': (args) => store.get(_key(args)),
         'set': (args) {
@@ -122,13 +131,7 @@ class _Store {
     }
     _used = used;
     _isDirty = true;
-    _timer ??= Timer(_saveDelay, () {
-      try {
-        save();
-      } on FileSystemException {
-        _saveFailed = true;
-      }
-    });
+    _timer ??= Timer(_saveDelay, flush);
   }
 
   void _retry() {
@@ -139,6 +142,15 @@ class _Store {
     }
   }
 
+  /// Saves now, keeping a failure for the next change to report.
+  void flush() {
+    try {
+      save();
+    } on FileSystemException {
+      _saveFailed = true;
+    }
+  }
+
   /// Writes a new file and renames it, so a crash cannot leave half a file.
   void save() {
     _timer?.cancel();
@@ -146,16 +158,25 @@ class _Store {
     if (!_isDirty) return;
     _file.parent.createSync(recursive: true);
     final temporary = File('${_file.path}.new');
-    temporary.writeAsBytesSync(encodeFrame(_values).sublist(4), flush: true);
+    temporary.writeAsStringSync(jsonEncode(_values), flush: true);
     temporary.renameSync(_file.path);
     _isDirty = false;
     _saveFailed = false;
   }
 
   static int _size(String key, Object? value) {
+    // JSON would take the bytes of a string that is not UTF-8 for a list.
+    bool isBinary(Object? value) => switch (value) {
+      Uint8List() => true,
+      List() => value.any(isBinary),
+      Map() => value.values.any(isBinary),
+      _ => false,
+    };
     try {
-      return encodeFrame([key, value]).length;
-    } on ArgumentError {
+      if (isBinary(value)) throw 'this value cannot be stored';
+      return utf8.encode(jsonEncode(key)).length +
+          utf8.encode(jsonEncode(value)).length;
+    } on JsonUnsupportedObjectError {
       throw 'this value cannot be stored';
     }
   }
@@ -164,7 +185,7 @@ class _Store {
     if (!_file.existsSync()) return {};
     final Map<String, Object?> values;
     try {
-      values = (decodeBody(_file.readAsBytesSync()) as Map).cast();
+      values = (jsonDecode(_file.readAsStringSync()) as Map).cast();
       for (final MapEntry(:key, :value) in values.entries) {
         _used += _sizes[key] = _size(key, value);
       }
