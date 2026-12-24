@@ -65,10 +65,9 @@ On Windows:
 
 - The worker starts itself again in an AppContainer, so a plugin has two
   processes. The container has no profile, so nothing of it stays behind.
-- A start takes longer: 0.2 to 0.8 s, measured in a virtual machine on a busy
-  computer, where Linux takes some milliseconds.
-- It needs the session of a user, with a desktop. A host that runs as a service
-  or was started over ssh cannot start workers: they fail and say so.
+- A start takes longer: 0.06 s, measured in a virtual machine, where Linux takes
+  a millisecond.
+- It needs no desktop: a host that was started over ssh starts workers too.
 - If the sandbox cannot read the program of the worker, the first start lets the
   group ALL APPLICATION PACKAGES read that one file. In Program Files it may read
   it anyway. Where that does not help, the worker fails and gives the error.

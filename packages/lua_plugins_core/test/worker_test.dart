@@ -1,3 +1,6 @@
+@Timeout(Duration(minutes: 2)) // it compiles a program
+library;
+
 import 'dart:io';
 
 import 'package:lua_plugins_core/lua_plugins_core.dart';
@@ -31,14 +34,23 @@ void main() {
   final asked = <Object?>[];
   WorkerPlugin? running;
 
+  // Compiled once: from its source each start would take seconds of the limit.
+  late final Directory dir;
+  late final fake = '${dir.path}/fake_worker.exe';
+  setUpAll(() async {
+    dir = await Directory.systemTemp.createTemp('fake_worker');
+    final built = await Process.run(Platform.resolvedExecutable, [
+      'compile', 'exe', 'test/fake_worker.dart', '-o', fake, //
+    ]);
+    expect(built.exitCode, 0, reason: '${built.stdout}${built.stderr}');
+  });
+  tearDownAll(() => dir.delete(recursive: true));
+
   Future<WorkerPlugin> start(
     List<String> misbehaviour, {
     String? program,
   }) async => running = await WorkerPlugin.start(
-    PluginWorker(
-      program ?? Platform.resolvedExecutable,
-      arguments: ['test/fake_worker.dart', ...misbehaviour],
-    ),
+    PluginWorker(program ?? fake, arguments: misbehaviour),
     PluginSource(PluginManifest(id: 'p', version: '1'), {'main': ''}),
     port,
     modules: {

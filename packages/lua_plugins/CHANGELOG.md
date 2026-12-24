@@ -8,8 +8,9 @@
   memory of its own 1.8 MB idle and 4.5 MB after 1000 events, now 0.2 MB for
   both; start 3.4 ms, now 1.2 ms; a table of 200 rows 0.35 ms, now 0.13 ms; on
   disk 7.4 MB, now 0.4 MB.
-- Workers start also on a Windows that hides the path of a program from the
-  sandbox.
+- On Windows workers start in 0.06 s where they took 0.2 s and more, start also
+  for a host with no desktop, as over ssh, and on a system that hides the path of
+  a program from the sandbox.
 - On Linux the sandbox allows 19 system calls, where it allowed 49 for the sake
   of Dart.
 - Code runs faster, up to 2.7 times where it does little but count: the limit of
