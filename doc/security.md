@@ -43,6 +43,8 @@ descriptors too.
 
 On macOS:
 
+- A start takes about 22 ms on Apple silicon, and the first one of a new build
+  0.65 s, as the system looks at the program.
 - The sandbox is one profile that denies everything. Apple calls `sandbox_init`
   deprecated and offers nothing in its place to programs that are not apps.
 - A hijacked worker can still make memory executable, which the sandbox of Linux
