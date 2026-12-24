@@ -226,6 +226,14 @@ void main() {
         '::again:: goto again',
         'for i = 1, math.huge do end',
         'for _ in function() return 1 end do end',
+        // Run by an error while the hook that raised it is still there.
+        'xpcall(function() while true do end end, '
+            'function() while true do end end)',
+        'local function f() xpcall(f, f) while true do end end f()',
+        'local co = coroutine.create(function() '
+            'local _ <close> = setmetatable({}, {__close = function() '
+            'while true do end end}) while true do end end) '
+            'coroutine.resume(co) coroutine.close(co) while true do end',
         // Enters functions without a call or a jump.
         'local t = setmetatable({[0] = 1}, {__index = function(t, k) '
             'local a = t[k - 1] local b = t[k - 1] return a end}) return t[60]',

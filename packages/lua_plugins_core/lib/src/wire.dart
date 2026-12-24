@@ -5,7 +5,9 @@
 /// and throws [FormatException] on anything unexpected.
 library;
 
+import 'dart:collection';
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 /// What both sides must agree on: raised with any change of the messages.
@@ -146,12 +148,18 @@ Object? decodeBody(Uint8List bytes, [int start = 0, int? end]) {
 
 class _Decoder {
   _Decoder(this._bytes, this._at, this._end)
-    : _data = ByteData.sublistView(_bytes);
+    : _data = ByteData.sublistView(_bytes),
+      _unclaimed = _end - _at;
 
   final Uint8List _bytes;
   final ByteData _data;
   final int _end;
   int _at;
+
+  /// Bytes not spoken for by the items announced so far, where each takes one
+  /// at least. Lists within lists cannot each claim what is left: 80 of them
+  /// would make the host allocate for 80 messages.
+  int _unclaimed;
 
   /// Keys that came before, by their bytes. The rows of a table all have the
   /// same few: one string for each is less to make and to keep.
@@ -166,10 +174,16 @@ class _Decoder {
     return start;
   }
 
+  int _length() {
+    final length = _data.getUint32(_take(4));
+    if (length > _end - _at) throw const FormatException('Truncated message');
+    return length;
+  }
+
   /// A number of items, each of [size] bytes at least.
   int _count(int size) {
     final count = _data.getUint32(_take(4));
-    if (count * size > _end - _at) {
+    if ((_unclaimed -= count * size) < 0) {
       throw const FormatException('Truncated message');
     }
     return count;
@@ -189,11 +203,11 @@ class _Decoder {
       case _double:
         return _data.getFloat64(_take(8));
       case _string:
-        final length = _count(1);
+        final length = _length();
         final start = _take(length);
         return utf8.decoder.convert(_bytes, start, start + length);
       case _blob:
-        final length = _count(1);
+        final length = _length();
         final start = _take(length);
         return _bytes.sublist(start, start + length);
       case _list:
@@ -205,7 +219,7 @@ class _Decoder {
         return list;
       case _map:
         final length = _count(2);
-        final map = <Object?, Object?>{};
+        final map = length > smallMap ? largeMap() : <Object?, Object?>{};
         for (var i = 0; i < length; i++) {
           final key = _key() ?? value(depth + 1);
           map[key] = value(depth + 1);
@@ -244,6 +258,46 @@ class _Decoder {
       if (key.codeUnitAt(i) != _bytes[start + i]) return false;
     }
     return true;
+  }
+}
+
+/// The most entries of a map made as usual.
+const smallMap = 256;
+
+/// A map for more entries than [smallMap], whose keys a plugin chose.
+///
+/// It can choose them so that their hash codes are the same: 20000 such numbers
+/// take a map of Dart seconds, and a message holds a hundred times as many. So
+/// the place of a key hangs here on a number that changes with each process.
+Map<Object?, Object?> largeMap() =>
+    LinkedHashMap(equals: (a, b) => a == b, hashCode: _hash);
+
+const _prime = 0x7fffffff;
+final _secret = 1 + Random.secure().nextInt(_prime - 1);
+final _number = ByteData(8);
+
+/// The polynomial with the parts of the key as coefficients, at [_secret].
+int _hash(Object? key) {
+  switch (key) {
+    case String():
+      var hash = key.length;
+      for (var i = 0; i < key.length; i++) {
+        hash = (hash * _secret + key.codeUnitAt(i)) % _prime;
+      }
+      return hash;
+    case num():
+      // Equal keys, equal codes: 1 is 1.0.
+      if (key is double && key == key.truncateToDouble() && key.abs() < 1e18) {
+        return _hash(key.toInt());
+      }
+      key is int
+          ? _number.setInt64(0, key)
+          : _number.setFloat64(0, key as double);
+      final high = _number.getUint32(0) % _prime;
+      return ((high * _secret + _number.getUint32(4)) % _prime * _secret) %
+          _prime;
+    default:
+      return key.hashCode;
   }
 }
 

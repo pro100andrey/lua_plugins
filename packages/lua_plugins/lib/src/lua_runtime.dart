@@ -5,7 +5,7 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 import 'package:lua_plugins_core/lua_plugins_core.dart' show LuaException;
-import 'package:lua_plugins_core/wire.dart' show errorText;
+import 'package:lua_plugins_core/wire.dart' show errorText, largeMap, smallMap;
 
 import 'bindings.dart';
 
@@ -73,6 +73,9 @@ class _Call {
   /// Ticks spent running, without those in host functions.
   int spent = 0;
 
+  /// When it began to run or went on.
+  int since = 0;
+
   /// Returned normally, so its thread can be used again.
   bool finished = false;
   Future<Object?>? awaiting;
@@ -129,9 +132,8 @@ class LuaRuntime {
   final int instructionLimit;
 
   /// Ticks of [_clock] one call may run; host functions are not counted. It
-  /// is looked at where a call comes back to Dart, so it cannot stop a loop
-  /// that never does: that is for [instructionLimit] and, in a worker, for the
-  /// host that kills it.
+  /// is looked at where a call comes to Dart, so it cannot stop one that never
+  /// does: that is for [instructionLimit].
   final int? _timeLimit;
 
   late final L _state;
@@ -274,9 +276,9 @@ class LuaRuntime {
     try {
       _checkTime(call);
       _budget.value = call.budget;
-      final before = _clock.elapsedTicks;
+      call.since = _clock.elapsedTicks;
       final status = lb_resume(thread, outerCaller, nargs, _nresults, _budget);
-      call.spent += _clock.elapsedTicks - before;
+      call.spent += _clock.elapsedTicks - call.since;
       final count = _nresults.value;
       if (outerCaller == nullptr) call.budget = _budget.value;
       // Not at a yield for the host: the call is on its way there, and a
@@ -333,7 +335,12 @@ class LuaRuntime {
         result = function(args);
       } finally {
         // Waiting for the host is not the plugin's running time.
-        call.spent -= _clock.elapsedTicks - before;
+        final now = _clock.elapsedTicks;
+        call.spent -= now - before;
+        final limit = _timeLimit;
+        if (limit != null && call.spent + now - call.since > limit) {
+          lb_stop(thread);
+        }
       }
       if (result is Future<Object?>) {
         if (blocker != null) {
@@ -509,9 +516,10 @@ class LuaRuntime {
         }
         return list;
       }
-      final map = <Object?, Object?>{};
+      var map = <Object?, Object?>{};
       lua_pushnil(state);
       while (lua_next(state, index) != 0) {
+        if (map.length == smallMap) map = largeMap()..addAll(map);
         final value = _toDart(state, -1, depth + 1);
         map[_toDart(state, -2, depth + 1)] = value;
         lua_settop(state, -2);

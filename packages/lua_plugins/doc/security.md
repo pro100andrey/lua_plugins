@@ -8,18 +8,24 @@ C: Lua, the messages, and the sandbox, with no Dart.
 | --- | --- |
 | an endless loop in Lua | the limit of instructions, counted at each jump and each start of a function |
 | a call stuck inside a C function of Lua | `limits.timeout`, then the process is killed |
+| many slow calls, with calls of the host between them | the same limit, over all that the handler runs |
 | memory | the limit of Lua memory |
 | a hole in Lua itself | the sandbox of the system: no files of the user, no network, no programs |
 | descriptors the application left open | closed before the sandbox (Linux, macOS), not inherited (Windows) |
 | secrets in the environment | the worker is given none of it but `TZ`, for `os.date` |
 | forged messages of a worker | the protocol is checked, who breaks it is killed |
 | a worker that sends and does not read | what waits for it is bounded at 64 MiB |
+| messages made to cost the host much | items are no more than bytes, and chosen keys do not make a large table slow |
 | more rights than granted | permissions are checked by the application, not by the worker |
 
 - A worker answers each message of the host with exactly one of its own, a
   result or a call. One more is a breach.
 - After a crash the process is started again by the next event. Sleep, reload,
   and unload are no crashes; a start that fails is one.
+- A worker that was taken over, by a hole in Lua, keeps to no limit of its own.
+  It can keep a processor busy by calling the host for ever, and can make a call
+  in the name of any event that its plugin has open: `asked` is then the one of
+  that event.
 - If the sandbox of the system cannot be turned on, plugins are refused unless
   `allowWithoutOsSandbox: true` is given.
 

@@ -16,6 +16,7 @@
 
 #include "lprefix.h"
 
+#include "lauxlib.h"
 #include "lua_bridge.h"
 
 #include "ldebug.h"
@@ -37,6 +38,25 @@
 /* the start of a function, and the return to one */
 #undef ci_func
 #define ci_func(ci) (STEP(L), clLvalue(s2v((ci)->func.p)))
+
+/* Set when the budget is spent. It fires on every instruction, so that pcall in
+   a loop cannot swallow the error and go on. */
+static void budget_hook(lua_State *L, lua_Debug *ar) {
+  (void)ar;
+  if (lb_host_of(L)->budget <= 0) {
+    /* No hook runs within a hook, and the code that an error from here comes to
+       first would count as within it: the handler of `xpcall`, and `__close` in
+       a coroutine that failed. Those could then go on for ever. */
+    L->allowhook = 1;
+    luaL_error(L, "instruction limit exceeded");
+  }
+  /* A coroutine that goes on in a later call, which has a budget of its own. */
+  lua_sethook(L, NULL, 0, 0);
+}
+
+void lb_exhausted(lua_State *L) {
+  lua_sethook(L, budget_hook, LUA_MASKCOUNT, 1);
+}
 
 #undef LUA_CORE
 #include "lvm.c"

@@ -22,19 +22,27 @@ typedef struct {
   size_t limit;
   int enforce;  /* nonzero while Lua code is running */
   int barriers; /* resumes on the stack that cannot be yielded across */
+  lua_State *root; /* the thread of the call that runs */
   lb_callback callback;
 } lb_host;
 
 /* The extra space is copied from the main thread to every new thread. */
 #define lb_host_of(L) (*(lb_host **)lua_getextraspace(L))
 
-/* Makes the thread fail with the next instruction. */
+/* Makes the thread fail with the next instruction, and go on failing for as
+   long as the budget is spent. */
 void lb_exhausted(lua_State *L);
 
-lua_State *lb_new(int64_t memory_limit, lb_callback callback);
+/* Ends what runs, for another reason than its instructions. */
+LB_EXPORT void lb_stop(lua_State *L);
+
+/* Runs a thread with the limit of memory in force. */
+int lb_run(lua_State *L, lua_State *from, int nargs, int *nresults);
+
+LB_EXPORT lua_State *lb_new(int64_t memory_limit, lb_callback callback);
 
 /* Whether the thread may be suspended for a call to the host. */
-int lb_can_wait(lua_State *L);
+LB_EXPORT int lb_can_wait(lua_State *L);
 
 /* Suspends the thread; it is resumed with (ok, value). */
 int lb_wait(lua_State *L);
@@ -43,6 +51,6 @@ int lb_wait(lua_State *L);
 int lb_raise(lua_State *L);
 
 /* The Lua code that gives a plugin `print` and `require`. */
-const char *lb_plugin_prelude(void);
+LB_EXPORT const char *lb_plugin_prelude(void);
 
 #endif

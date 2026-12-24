@@ -325,6 +325,72 @@ return {{coroutine.resume(co, 1)}, {coroutine.resume(co, 2)},
     }
   });
 
+  test('slow calls end with the time, though each is short', () async {
+    const limits = PluginLimits(timeout: Duration(milliseconds: 300));
+    for (final body in [
+      'while true do slow() print(1) end',
+      'while true do pcall(function() while true do slow() print(1) end end) '
+          'end',
+      'coroutine.wrap(function() while true do slow() print(1) end end)()',
+    ]) {
+      final plugins = await start(
+        'local text = ("a"):rep(200) '
+        'local function slow() text:find(".-.-b\$") end '
+        'host.on("e", function() $body end) '
+        'host.on("after", function() return "well" end)',
+        limits: limits,
+      );
+      for (final plugin in plugins) {
+        final watch = Stopwatch()..start();
+        final result = await plugin.emit('e', null);
+        expect(result.errors.single.message, 'time limit exceeded');
+        expect(watch.elapsedMilliseconds, inInclusiveRange(300, 3000));
+        expect((await plugin.emit('after', null)).value, 'well');
+      }
+    }
+  });
+
+  test('a full memory and a coroutine that has ended', () async {
+    const limits = PluginLimits(memory: 1024 * 1024);
+    final plugins = await start('''
+      local dead = coroutine.create(function() end)
+      coroutine.resume(dead)
+      host.on("e", function()
+        local full = {}
+        pcall(function() while true do full = {full} end end)
+        for i = 1, 50 do
+          pcall(function() full = {full} end)
+          pcall(coroutine.resume, dead)
+          pcall(coroutine.resume, coroutine.running())
+        end
+      end)
+      host.on("after", function() return "well" end)
+    ''', limits: limits);
+    for (final plugin in plugins) {
+      await plugin.emit('e', null);
+      expect((await plugin.emit('after', null)).value, 'well');
+    }
+  });
+
+  test('an error below sort does not keep later calls from waiting', () async {
+    final result = await both(
+      'pcall(table.sort, {2, 1}, function() coroutine.resume(5) end) '
+      'return host.util.later(1)',
+    );
+    expect(result.value, 1);
+  });
+
+  test('a table with many keys that fall together', () async {
+    final watch = Stopwatch()..start();
+    final result = await both(
+      'local t = {} for i = 1, 40000 do t[i * 0x100000001] = i end return t',
+    );
+    final map = result.value! as Map;
+    expect(map.length, 40000);
+    expect(map[3 * 0x100000001], 3);
+    expect(watch.elapsedMilliseconds, lessThan(5000));
+  });
+
   test('the memory that is told', () async {
     for (final plugin in await start('''
       host.on("take", function() kept = ("x"):rep(3000000) end)

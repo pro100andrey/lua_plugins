@@ -223,6 +223,33 @@ void main() {
           expect(await start, 'mine');
         });
 
+        test('cannot go on with a handler that waits for the host', () async {
+          await host.load(
+            plugin('''
+              local other
+              host.on("start", function()
+                other = coroutine.running()
+                assert(coroutine.status(other) == "running")
+                return host.form()
+              end)
+              host.on("steal", function()
+                local ok, e = coroutine.resume(other, true, "stolen")
+                local closed = pcall(coroutine.close, other)
+                return {ok, e, coroutine.status(other), closed}
+              end)'''),
+          );
+          final start = ask('start');
+          await until(() => bench.forms.length == 1);
+          expect(await ask('steal'), [
+            false,
+            contains('waits for the host'),
+            'normal',
+            false,
+          ]);
+          bench.forms.single.complete('mine');
+          expect(await start, 'mine');
+        });
+
         test('report errors of coroutines as Lua does', () async {
           await host.load(
             plugin('''

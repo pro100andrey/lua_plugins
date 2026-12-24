@@ -35,6 +35,9 @@ external int lb_abi();
 @Native<Int Function(L)>(isLeaf: true)
 external int lb_can_wait(L state);
 
+@Native<Void Function(L)>(isLeaf: true)
+external void lb_stop(L state);
+
 @Native<Pointer<Char> Function()>(isLeaf: true)
 external Pointer<Char> lb_plugin_prelude();
 

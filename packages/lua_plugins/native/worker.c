@@ -45,10 +45,10 @@
 #include "confine.h"
 #include "lua_bridge.h"
 
-/* As in wire.dart. */
+/* As in wire.dart. The tags of values have a prefix, as Windows has an INT. */
 #define WIRE_VERSION 1
 enum { START, EMIT, REPLY, RESULT, CALL, FIRE };
-enum { NIL, FALSE_, TRUE_, INT, DOUBLE, STRING, BYTES, LIST, MAP };
+enum { T_NIL, T_FALSE, T_TRUE, T_INT, T_DOUBLE, T_STRING, T_BYTES, T_LIST, T_MAP };
 #define MAX_FRAME (16 * 1024 * 1024)
 #define MAX_WIRE_DEPTH 80
 
@@ -151,7 +151,7 @@ static void put_number(buffer *b, int tag, uint64_t bits) {
   store32(at + 5, (uint32_t)bits);
 }
 
-static void put_int(buffer *b, int64_t v) { put_number(b, INT, (uint64_t)v); }
+static void put_int(buffer *b, int64_t v) { put_number(b, T_INT, (uint64_t)v); }
 
 static void put_bytes(buffer *b, int tag, const void *data, size_t size) {
   put_header(b, tag, size);
@@ -245,14 +245,14 @@ static void expect(reader *in, int tag) {
 }
 
 static int64_t take_int(reader *in) {
-  expect(in, INT);
+  expect(in, T_INT);
   return (int64_t)take64(in);
 }
 
 static int take_bool(reader *in) {
   int tag = *take(in, 1);
-  if (tag != TRUE_ && tag != FALSE_) broken();
-  return tag == TRUE_;
+  if (tag != T_TRUE && tag != T_FALSE) broken();
+  return tag == T_TRUE;
 }
 
 typedef struct {
@@ -262,7 +262,7 @@ typedef struct {
 
 static text take_text(reader *in) {
   text t;
-  expect(in, STRING);
+  expect(in, T_STRING);
   t.size = take_count(in, 1);
   t.data = (const char *)take(in, t.size);
   return t;
@@ -275,22 +275,22 @@ static int same(text a, const char *b) {
 static void skip(reader *in, int depth) {
   if (depth > MAX_WIRE_DEPTH) broken();
   switch (*take(in, 1)) {
-    case NIL:
-    case FALSE_:
-    case TRUE_:
+    case T_NIL:
+    case T_FALSE:
+    case T_TRUE:
       return;
-    case INT:
-    case DOUBLE:
+    case T_INT:
+    case T_DOUBLE:
       take(in, 8);
       return;
-    case STRING:
-    case BYTES:
+    case T_STRING:
+    case T_BYTES:
       take(in, take_count(in, 1));
       return;
-    case LIST:
+    case T_LIST:
       for (uint32_t n = take_count(in, 1); n > 0; n--) skip(in, depth + 1);
       return;
-    case MAP:
+    case T_MAP:
       for (uint32_t n = take_count(in, 2); n > 0; n--) {
         skip(in, depth + 1);
         skip(in, depth + 1);
@@ -307,32 +307,32 @@ static const char *push_value(lua_State *L, reader *in, int depth) {
   if (depth > MAX_DEPTH) return "value is nested too deeply or cyclic";
   if (!lua_checkstack(L, 3)) return "Lua stack is full";
   switch (*take(in, 1)) {
-    case NIL:
+    case T_NIL:
       lua_pushnil(L);
       return NULL;
-    case FALSE_:
+    case T_FALSE:
       lua_pushboolean(L, 0);
       return NULL;
-    case TRUE_:
+    case T_TRUE:
       lua_pushboolean(L, 1);
       return NULL;
-    case INT:
+    case T_INT:
       lua_pushinteger(L, (lua_Integer)take64(in));
       return NULL;
-    case DOUBLE: {
+    case T_DOUBLE: {
       uint64_t bits = take64(in);
       double v;
       memcpy(&v, &bits, 8);
       lua_pushnumber(L, v);
       return NULL;
     }
-    case STRING:
-    case BYTES: {
+    case T_STRING:
+    case T_BYTES: {
       size_t size = take_count(in, 1);
       lua_pushlstring(L, (const char *)take(in, size), size);
       return NULL;
     }
-    case LIST: {
+    case T_LIST: {
       uint32_t count = take_count(in, 1);
       lua_createtable(L, (int)count, 0);
       for (uint32_t i = 1; i <= count; i++) {
@@ -342,7 +342,7 @@ static const char *push_value(lua_State *L, reader *in, int depth) {
       }
       return NULL;
     }
-    case MAP: {
+    case T_MAP: {
       uint32_t count = take_count(in, 2);
       lua_createtable(L, 0, (int)count);
       for (; count > 0; count--) {
@@ -391,10 +391,10 @@ static const char *put_value(lua_State *L, int index, int depth, buffer *out) {
   if (out->size > MAX_FRAME) return too_large;
   switch (lua_type(L, index)) {
     case LUA_TNIL:
-      put_tag(out, NIL);
+      put_tag(out, T_NIL);
       return NULL;
     case LUA_TBOOLEAN:
-      put_tag(out, lua_toboolean(L, index) ? TRUE_ : FALSE_);
+      put_tag(out, lua_toboolean(L, index) ? T_TRUE : T_FALSE);
       return NULL;
     case LUA_TNUMBER:
       if (lua_isinteger(L, index)) {
@@ -403,14 +403,14 @@ static const char *put_value(lua_State *L, int index, int depth, buffer *out) {
         double v = lua_tonumber(L, index);
         uint64_t bits;
         memcpy(&bits, &v, 8);
-        put_number(out, DOUBLE, bits);
+        put_number(out, T_DOUBLE, bits);
       }
       return NULL;
     case LUA_TSTRING: {
       size_t size;
       const char *s = lua_tolstring(L, index, &size);
       if (size > MAX_FRAME) return too_large;
-      put_bytes(out, is_utf8(s, size) ? STRING : BYTES, s, size);
+      put_bytes(out, is_utf8(s, size) ? T_STRING : T_BYTES, s, size);
       return NULL;
     }
     case LUA_TTABLE:
@@ -427,7 +427,7 @@ static const char *put_value(lua_State *L, int index, int depth, buffer *out) {
   lua_Unsigned length = lua_rawlen(L, index);
   /* Keys 1..n are a list; anything else, an empty table too, is a map. */
   if (length > 0 && length <= MAX_FRAME && is_list(L, index, length)) {
-    put_header(out, LIST, (size_t)length);
+    put_header(out, T_LIST, (size_t)length);
     for (lua_Unsigned i = 1; i <= length && !error; i++) {
       lua_rawgeti(L, index, (lua_Integer)i);
       error = put_value(L, -1, depth + 1, out);
@@ -437,7 +437,7 @@ static const char *put_value(lua_State *L, int index, int depth, buffer *out) {
   }
   size_t at = out->size;
   uint32_t count = 0;
-  put_header(out, MAP, 0);
+  put_header(out, T_MAP, 0);
   lua_pushnil(L);
   while (lua_next(L, index)) {
     error = put_value(L, -2, depth + 1, out);
@@ -511,7 +511,8 @@ static struct {
   request *unused; /* each with a thread, or without */
   int unused_count;
   int64_t next_call;
-  int64_t away; /* nanoseconds of the running function in the host */
+  int64_t since; /* when the running function began or went on */
+  int64_t away;  /* nanoseconds of it in the host */
 
   message *queue, *queue_end; /* came while a call waited */
   buffer in;                  /* `size` is where what was read ends */
@@ -633,17 +634,17 @@ static void put_error(request *r, const char *error, size_t size,
     while (size > MAX_ERROR - 4 && (error[size] & 0xC0) == 0x80) size--;
   }
   r->error_count++;
-  put_header(b, LIST, 2);
+  put_header(b, T_LIST, 2);
   size_t at = b->size;
-  put_header(b, STRING, 0);
+  put_header(b, T_STRING, 0);
   put_clean(b, error, size);
   store32(b->data + at + 1, (uint32_t)(b->size - at - 5));
   if (!trace) {
-    put_tag(b, NIL);
+    put_tag(b, T_NIL);
     return;
   }
   at = b->size;
-  put_header(b, STRING, 0);
+  put_header(b, T_STRING, 0);
   put_clean(b, error, size);
   put_clean(b, "\n", 1);
   put_clean(b, trace, strlen(trace));
@@ -687,14 +688,14 @@ static void finish(request *r) {
   for (;;) {
     buffer *out = &w.out;
     extend(out, 4);
-    put_header(out, LIST, 5);
+    put_header(out, T_LIST, 5);
     put_int(out, RESULT);
     put_int(out, r->id);
     if (r->value.size)
       memcpy(extend(out, r->value.size), r->value.data, r->value.size);
     else
-      put_tag(out, NIL);
-    put_header(out, LIST, r->error_count);
+      put_tag(out, T_NIL);
+    put_header(out, T_LIST, r->error_count);
     if (r->errors.size)
       memcpy(extend(out, r->errors.size), r->errors.data, r->errors.size);
     put_int(out, w.host ? (int64_t)w.host->used : 0);
@@ -733,11 +734,9 @@ static int resume(request *r, int arguments) {
     w.running = r;
     w.away = 0;
     w.host->budget = r->budget;
-    int64_t since = now();
-    w.host->enforce = 1;
-    status = lua_resume(L, NULL, arguments, &results);
-    w.host->enforce = 0;
-    r->spent += now() - since - w.away;
+    w.since = now();
+    status = lb_run(L, NULL, arguments, &results);
+    r->spent += now() - w.since - w.away;
     r->budget = w.host->budget;
     w.running = NULL;
     /* Its call is on the way to the host, and one message has one answer. */
@@ -914,13 +913,13 @@ static void reply(int64_t call, int ok, reader value) {
 static int64_t begin_call(text module, text name, int arguments) {
   int64_t id = w.next_call++;
   extend(&w.out, 4);
-  put_header(&w.out, LIST, 6);
+  put_header(&w.out, T_LIST, 6);
   put_int(&w.out, CALL);
   put_int(&w.out, id);
   put_int(&w.out, w.running->id);
-  put_bytes(&w.out, STRING, module.data, module.size);
-  put_bytes(&w.out, STRING, name.data, name.size);
-  put_header(&w.out, LIST, (size_t)arguments);
+  put_bytes(&w.out, T_STRING, module.data, module.size);
+  put_bytes(&w.out, T_STRING, name.data, name.size);
+  put_header(&w.out, T_LIST, (size_t)arguments);
   return id;
 }
 
@@ -952,11 +951,15 @@ static int ask(lua_State *L, text module, text name, int from) {
   set_alarm(0);
   for (;;) {
     reader in = receive(), whole = in;
-    expect(&in, LIST);
+    expect(&in, T_LIST);
     uint32_t count = take_count(&in, 1);
     if (count == 4 && take_int(&in) == REPLY && take_int(&in) == id) {
       set_alarm(w.alarm);
-      w.away += now() - since;
+      int64_t back = now();
+      w.away += back - since;
+      /* The alarm and the host's watchdog begin anew with each message, so a
+         loop of slow calls and prints is ended here. */
+      if (w.running->spent + back - w.since - w.away > w.time) lb_stop(L);
       int ok = take_bool(&in);
       int top = lua_gettop(L);
       const char *error = push_value(L, &in, 0);
@@ -1093,7 +1096,7 @@ static int compile(lua_State *L) {
   name.data = lua_tolstring(L, 1, &name.size); /* The prelude looked at it. */
   ENTER();
   reader sources = w.sources;
-  expect(&sources, MAP);
+  expect(&sources, T_MAP);
   for (uint32_t n = take_count(&sources, 2); n > 0; n--) {
     text module = take_text(&sources), code = take_text(&sources);
     if (module.size != name.size ||
@@ -1122,7 +1125,7 @@ static int compile(lua_State *L) {
 
 /* Adds the functions of one module to the table on top. */
 static void add_functions(lua_State *L, text module, reader functions) {
-  expect(&functions, MAP);
+  expect(&functions, T_MAP);
   for (uint32_t n = take_count(&functions, 2); n > 0; n--) {
     text name = take_text(&functions);
     int async = take_bool(&functions);
@@ -1156,7 +1159,7 @@ static const char *push_host(lua_State *L, reader values, text id, text version,
   lua_setfield(L, -2, "cancel");
 
   reader own = {NULL, NULL};
-  expect(&modules, MAP);
+  expect(&modules, T_MAP);
   for (uint32_t n = take_count(&modules, 2); n > 0; n--) {
     text module = take_text(&modules);
     reader functions = modules;
@@ -1189,7 +1192,7 @@ static void start(reader in) {
   reader none = {NULL, NULL}, values = none, modules = none;
   int64_t wire = -1, memory = 0, milliseconds = 0;
   int confined = 0;
-  expect(&in, MAP);
+  expect(&in, T_MAP);
   for (uint32_t n = take_count(&in, 2); n > 0; n--) {
     text key = take_text(&in);
     reader value = in;
@@ -1219,7 +1222,8 @@ static void start(reader in) {
     put_reason(r,
                "this worker was built with another version of lua_plugins_core "
                "than its host");
-    return finish(r);
+    finish(r);
+    return;
   }
   if (!id.data || !version.data || !w.sources.at || !values.at || !modules.at)
     broken();
@@ -1230,7 +1234,8 @@ static void start(reader in) {
     char all[sizeof error + 1100];
     snprintf(all, sizeof all, "%s%s%s", error, *reason ? ": " : "", reason);
     put_reason(r, all);
-    return finish(r);
+    finish(r);
+    return;
   }
   if (milliseconds < 0 || milliseconds > INT64_C(1000000000000)) broken();
   w.time = milliseconds * 1000000;
@@ -1245,7 +1250,8 @@ static void start(reader in) {
   lua_State *L = w.L = lb_new(memory, NULL);
   if (!L) {
     put_reason(r, "cannot create a Lua state");
-    return finish(r);
+    finish(r);
+    return;
   }
   w.host = lb_host_of(L);
   w.next_timer = 1;
@@ -1260,7 +1266,8 @@ static void start(reader in) {
   if (error) {
     lua_settop(L, 0);
     put_reason(r, error);
-    return finish(r);
+    finish(r);
+    return;
   }
   lua_setglobal(L, "host");
   static const char code[] = "require('main')";
@@ -1277,26 +1284,27 @@ static void start(reader in) {
 }
 
 static void handle(reader in) {
-  expect(&in, LIST);
+  expect(&in, T_LIST);
   uint32_t count = take_count(&in, 1);
   int64_t kind = take_int(&in);
-  if (kind == START && count == 2) return start(in);
-  if (!w.L) return broken();
-  if (count == 4 && kind == EMIT) {
+  if (kind == START && count == 2) {
+    start(in);
+  } else if (!w.L) {
+    broken();
+  } else if (kind == EMIT && count == 4) {
     int64_t id = take_int(&in);
     text name = take_text(&in);
-    return emit(id, name, in);
-  }
-  if (count == 4 && kind == REPLY) {
+    emit(id, name, in);
+  } else if (kind == REPLY && count == 4) {
     int64_t call = take_int(&in);
     int ok = take_bool(&in);
-    return reply(call, ok, in);
-  }
-  if (count == 3 && kind == FIRE) {
+    reply(call, ok, in);
+  } else if (kind == FIRE && count == 3) {
     int64_t id = take_int(&in);
-    return fire(id, take_int(&in));
+    fire(id, take_int(&in));
+  } else {
+    broken();
   }
-  broken();
 }
 
 /* Reads the rules of the time zone, which the sandbox does not let. */

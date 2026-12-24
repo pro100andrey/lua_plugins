@@ -15,6 +15,15 @@
 - Code runs faster, up to 2.7 times where it does little but count: the limit of
   instructions is held by the interpreter and no more by a hook. It is reckoned
   at jumps and calls, so the number is about what it was, not the same.
+- Closed ways for a plugin to get round its limits or to harm the host, all of
+  them open in 0.1.0:
+  - The handler of `xpcall` ran with no limit of instructions after that limit
+    was spent, and so did `__close` in a coroutine that it ended.
+  - A loop of slow calls with a `print` between them was not held to
+    `limits.timeout`.
+  - `coroutine.resume` with the memory full could end the process: in a worker
+    that of the plugin, else that of the application.
+  - A table with keys chosen for it took the host seconds or hours to read.
 - `os.time`, `os.date`, `os.clock`, and `os.difftime`.
 - `memoryUsed` of a running plugin.
 - `?` in the name of an event is one character also beyond the first 65536.

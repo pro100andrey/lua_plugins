@@ -39,17 +39,9 @@ static void *limited_alloc(void *ud, void *ptr, size_t osize, size_t nsize) {
   return p;
 }
 
-/* Set when the budget is spent. It fires on every instruction, so that pcall in
-   a loop cannot swallow the error and go on. */
-static void budget_hook(lua_State *L, lua_Debug *ar) {
-  (void)ar;
-  if (lb_host_of(L)->budget <= 0) luaL_error(L, "instruction limit exceeded");
-  /* A coroutine that goes on in a later call, which has a budget of its own. */
-  lua_sethook(L, NULL, 0, 0);
-}
-
-void lb_exhausted(lua_State *L) {
-  lua_sethook(L, budget_hook, LUA_MASKCOUNT, 1);
+LB_EXPORT void lb_stop(lua_State *L) {
+  lb_host_of(L)->budget = 0;
+  lb_exhausted(L);
 }
 
 static int on_panic(lua_State *L) {
@@ -122,16 +114,28 @@ static int count_barrier(lua_State *L) {
   return 0;
 }
 
+/* Whether this thread is the one that the host runs a call on. */
+static int is_root(lua_State *L) {
+  lua_pushboolean(L, lb_host_of(L)->root == L);
+  return 1;
+}
+
 /* Keeps a yield for a host call going up through the coroutines of a plugin:
-   without this it would end at the first `coroutine.resume` of its own. */
+   without this it would end at the first `coroutine.resume` of its own. What
+   waits for the host is not for the plugin to resume, and neither are the
+   threads of the host, which it knows from `coroutine.running`. */
 static const char coroutines[] =
-    "local HOST, barrier = ...\n"
-    "local create, resume, status, close, yield, isyieldable =\n"
+    "local HOST, barrier, isroot = ...\n"
+    "local create, resume, status, close, yield, isyieldable, running =\n"
     "  coroutine.create, coroutine.resume, coroutine.status, coroutine.close,\n"
-    "  coroutine.yield, coroutine.isyieldable\n"
+    "  coroutine.yield, coroutine.isyieldable, coroutine.running\n"
     "local error, type = error, type\n"
     "local waiting = setmetatable({}, { __mode = 'k' })\n"
     "local BUSY = 'cannot resume a coroutine that waits for the host'\n"
+    "\n"
+    "local function busy(co)\n"
+    "  return waiting[co] and status(co) == 'suspended'\n"
+    "end\n"
     "\n"
     "local function pass(co, ok, ...)\n"
     "  if ok and (...) == HOST then\n"
@@ -149,8 +153,9 @@ static const char coroutines[] =
     "end\n"
     "\n"
     "local function step(co, ...)\n"
-    "  if waiting[co] then return false, BUSY end\n"
+    "  if busy(co) then return false, BUSY end\n"
     "  if isyieldable() then return pass(co, resume(co, ...)) end\n"
+    "  if type(co) ~= 'thread' then return resume(co) end -- raises\n"
     "  -- Below gsub or sort nothing can wait: the call to the host is refused.\n"
     "  barrier(1)\n"
     "  return leave(resume(co, ...))\n"
@@ -171,12 +176,18 @@ static const char coroutines[] =
     "end\n"
     "\n"
     "function coroutine.status(co)\n"
-    "  if waiting[co] then return 'normal' end\n"
+    "  if busy(co) then return 'normal' end\n"
     "  return status(co)\n"
     "end\n"
     "\n"
+    "function coroutine.running()\n"
+    "  local co, main = running()\n"
+    "  if isroot() then waiting[co] = true end\n"
+    "  return co, main\n"
+    "end\n"
+    "\n"
     "function coroutine.close(co)\n"
-    "  if waiting[co] then error(BUSY, 2) end\n"
+    "  if busy(co) then error(BUSY, 2) end\n"
     "  return close(co)\n"
     "end\n";
 
@@ -250,6 +261,15 @@ static int open_sandbox(lua_State *L) {
     luaL_requiref(L, lib->name, lib->func, 1);
     lua_pop(L, 1);
   }
+  /* `lua_resume` makes these texts where no error can be caught: with the memory
+     full that would end the process. A text that is there is not made again. */
+  static const char *const texts[] = {"cannot resume non-suspended coroutine",
+                                      "cannot resume dead coroutine",
+                                      "C stack overflow"};
+  for (int i = 0; i < 3; i++) {
+    lua_pushstring(L, texts[i]);
+    luaL_ref(L, LUA_REGISTRYINDEX);
+  }
   open_time(L);
   /* File access, bytecode loading, GC control and writing to stdout. */
   remove_field(L, LUA_GNAME, "dofile");
@@ -268,7 +288,8 @@ static int open_sandbox(lua_State *L) {
     return lua_error(L);
   lua_pushlightuserdata(L, (void *)&await_marker);
   lua_pushcfunction(L, count_barrier);
-  lua_call(L, 2, 0);
+  lua_pushcfunction(L, is_root);
+  lua_call(L, 3, 0);
   return 0;
 }
 
@@ -313,6 +334,18 @@ LB_EXPORT void lb_push_host_function(lua_State *L, int id) {
   lua_pushcclosure(L, call_host, 1);
 }
 
+int lb_run(lua_State *L, lua_State *from, int nargs, int *nresults) {
+  lb_host *h = lb_host_of(L);
+  /* An error may have ended an earlier run between two changes of it. */
+  if (!from) h->barriers = 0;
+  h->root = L;
+  h->enforce = 1;
+  int status = lua_resume(L, from, nargs, nresults);
+  h->enforce = 0;
+  h->root = NULL;
+  return status;
+}
+
 /*
  * Runs thread L until it finishes, fails or awaits. `from` is the thread that
  * called into Dart, or NULL; nested runs share the budget of the outer one.
@@ -321,11 +354,12 @@ LB_EXPORT int lb_resume(lua_State *L, lua_State *from, int nargs,
                         int32_t *nresults, int64_t *budget) {
   lb_host *h = lb_host_of(L);
   int enforce = h->enforce;
+  lua_State *root = h->root;
   int n = 0;
   if (!from) h->budget = *budget;
-  h->enforce = 1;
-  int status = lua_resume(L, from, nargs, &n);
+  int status = lb_run(L, from, nargs, &n);
   h->enforce = enforce;
+  h->root = root;
   if (!from) *budget = h->budget;
   *nresults = n;
   return status;

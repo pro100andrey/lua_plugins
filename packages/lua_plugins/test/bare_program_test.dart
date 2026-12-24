@@ -1,3 +1,7 @@
+// They compile, which takes long on a slow machine.
+@Timeout(Duration(minutes: 4))
+library;
+
 import 'dart:io';
 
 import 'package:lua_plugins/lua_plugins.dart';
