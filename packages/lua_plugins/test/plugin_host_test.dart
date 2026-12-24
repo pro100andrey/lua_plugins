@@ -374,10 +374,11 @@ void main() {
         'sandboxed', dir.path, '4', '4', //
       ]);
       expect('${result.stdout}${result.stderr}'.trim(), 'worked:');
+      // Names the file if it finds the group there.
       Future<String> rights(File file) async =>
           '${(await Process.run('icacls', [file.path, '/findsid', '*S-1-15-2-1'])).stdout}';
-      expect(await rights(copy), contains('SID'));
-      expect(await rights(other), isNot(contains('SID')));
+      expect(await rights(copy), contains('probe.exe'));
+      expect(await rights(other), isNot(contains('other')));
     }, testOn: 'windows');
 
     test('a worker keeps no descriptor of its parent', () async {
