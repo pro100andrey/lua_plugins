@@ -12,8 +12,10 @@ typedef AskingFunction =
 /// The plugin a module is built for and what it was granted. One for each
 /// running copy of the plugin.
 class PluginContext {
+  /// Made by the host; of use in tests of a module.
   PluginContext(this.manifest, this.granted);
 
+  /// The manifest of the plugin.
   final PluginManifest manifest;
 
   /// Permissions that were both declared and approved.
@@ -22,6 +24,7 @@ class PluginContext {
   final _onEnd = <void Function()>[];
   var _ended = false;
 
+  /// The id of the plugin.
   String get id => manifest.id;
 
   /// Whether this copy of the plugin is gone.
@@ -71,6 +74,7 @@ class PluginContext {
 /// A function that returns a [Future] must be declared `async`, or have
 /// `Future<Object?>` as its return type: a worker has to know beforehand.
 class HostModule {
+  /// A module with the functions that [functions] makes for a plugin.
   const HostModule(
     this.name,
     Map<String, HostFunction> Function(PluginContext plugin) this.functions, {
@@ -88,6 +92,7 @@ class HostModule {
     this.onDispose,
   }) : functions = null;
 
+  /// The field of `host` the functions are in, or `''` for `host` itself.
   final String name;
 
   /// Called for every running copy of a plugin, as permissions may change.

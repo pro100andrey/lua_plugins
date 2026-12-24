@@ -52,8 +52,10 @@ class Plugin {
   StreamSubscription<void>? _watch;
   Timer? _debounce;
 
+  /// The manifest of the version that is loaded.
   PluginManifest get manifest => _source.manifest;
 
+  /// Whether it has a running copy, and if not, why.
   PluginState get state => _disabled
       ? PluginState.disabled
       : _run != null || _starting != null
@@ -350,6 +352,7 @@ class _Run implements PluginPort {
 /// Loads plugins and delivers events to them. A failure in one plugin does not
 /// affect the others.
 class PluginHost {
+  /// A host with no plugins yet. Without [approve] no permission is granted.
   PluginHost({
     required this.modules,
     this.worker,
@@ -363,6 +366,7 @@ class PluginHost {
     this.limits = const PluginLimits(),
   });
 
+  /// What plugins find in `host`, beside its own functions.
   final List<HostModule> modules;
 
   /// Runs each plugin in its own sandboxed process. Required for plugins from
@@ -394,11 +398,13 @@ class PluginHost {
   /// Told when a plugin is disabled for its crashes.
   final void Function(Plugin plugin, String reason) onFailed;
 
+  /// What each plugin may use.
   final PluginLimits limits;
 
   final _plugins = <String, Plugin>{};
   final _loading = <String>{};
 
+  /// The loaded plugins, asleep and disabled ones too.
   Iterable<Plugin> get plugins => _plugins.values;
 
   /// Loads a plugin from a directory with `plugin.json` and `main.lua`. With
@@ -428,8 +434,9 @@ class PluginHost {
     return plugin;
   }
 
-  /// Without [start] the plugin is asleep: no process is made until
-  /// [emitTo] asks for it.
+  /// Loads a plugin and starts it. If that fails, it is not loaded and the
+  /// error is thrown. Without [start] the plugin is asleep: no process is made
+  /// until [emitTo] asks for it.
   Future<Plugin> load(PluginSource source, {bool start = true}) async {
     final manifest = source.manifest;
     if (_plugins.containsKey(manifest.id) || !_loading.add(manifest.id)) {
@@ -477,6 +484,7 @@ class PluginHost {
     return reload;
   }
 
+  /// Ends a plugin at once and forgets it.
   void unload(String id) => _plugins.remove(id)?._dispose();
 
   /// Runs the handlers of [event] in all plugins that are not asleep,

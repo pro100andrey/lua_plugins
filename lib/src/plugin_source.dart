@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 
 /// Contents of `plugin.json`.
 class PluginManifest {
+  /// Throws a [FormatException] if [id] is not a valid one.
   PluginManifest({
     required this.id,
     required this.version,
@@ -14,6 +15,8 @@ class PluginManifest {
     if (!_validId.hasMatch(id)) throw FormatException('Invalid plugin id', id);
   }
 
+  /// Reads the text of a `plugin.json`; throws a [FormatException] if it is not
+  /// one.
   factory PluginManifest.parse(String json) {
     if (jsonDecode(json)
         case {'id': final String id, 'version': final String version} &&
@@ -38,7 +41,11 @@ class PluginManifest {
   // Lower case only: ids name files, and some file systems ignore case.
   static final _validId = RegExp(r'^[a-z][a-z0-9_-]{0,63}$');
 
+  /// From 1 to 64 of `a-z 0-9 _ -`, a letter first. Nothing vouches for it: an
+  /// application that installs plugins checks who wrote them.
   final String id;
+
+  /// The version as the plugin writes it; the engine does not compare it.
   final String version;
 
   /// Names that modules ask for, such as `storage`, or names with a scope,
@@ -53,6 +60,7 @@ class PluginManifest {
 /// A manifest and the Lua modules of a plugin. The module `main` is run when
 /// the plugin is started; the others are available through `require`.
 class PluginSource {
+  /// Throws a [FormatException] if [modules] has no `main`.
   PluginSource(this.manifest, this.modules) {
     if (!modules.containsKey('main')) {
       throw FormatException('Plugin ${manifest.id} has no main.lua');
@@ -62,13 +70,15 @@ class PluginSource {
   static const _maxSize = 4 * 1024 * 1024;
   static const _maxManifest = 64 * 1024;
 
+  /// Who the plugin is and what it asks for.
   final PluginManifest manifest;
 
   /// Sources by module name: `lib/util.lua` is `lib.util`.
   final Map<String, String> modules;
 
   /// Reads `plugin.json` and all `.lua` files. Symbolic links are ignored, so
-  /// a plugin cannot pull in files from outside its directory.
+  /// a plugin cannot pull in files from outside its directory. Throws a
+  /// [FormatException] if this is no plugin or it is over 4 MiB.
   static Future<PluginSource> read(String directory) async {
     var size = 0;
     Future<String> readFile(File file) async {

@@ -22,10 +22,13 @@ typedef EmitResult = ({Object? value, List<LuaException> errors});
 
 /// The process of a plugin crashed or broke a limit.
 class PluginCrash extends LuaException {
+  /// A crash with what is known of it.
   PluginCrash(super.message);
 }
 
+/// What a plugin may use.
 class PluginLimits {
+  /// The limits, each with its default.
   const PluginLimits({
     this.memory = 16 * 1024 * 1024,
     this.instructions = 10000000,
@@ -64,6 +67,8 @@ class PluginLimits {
   /// A plugin whose process fails [crashes] times within [crashWindow] is
   /// disabled until it is loaded again.
   final int crashes;
+
+  /// The time that [crashes] are counted over.
   final Duration crashWindow;
 }
 

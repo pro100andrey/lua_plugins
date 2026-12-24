@@ -1,23 +1,26 @@
 # lua_plugins
 
-Прототип: Lua 5.4 как среда для плагинов в Dart-приложении, в том числе для
-плагинов от посторонних авторов.
+Plugins in Lua 5.4 for Dart programs, those of strangers included. Each plugin
+runs in a sandboxed process of its own, does only what the application allows
+it, and cannot take the application down with it.
 
-```sh
-dart build cli --target bin/plugin_worker.dart -o build/worker
-dart run example/main.dart            # один из плагинов намеренно сломан
-dart run example/main.dart --watch    # перезагрузка при правке файлов
-dart test
-```
+- **Plain Lua.** A Dart function that returns a `Future` is an ordinary call in
+  Lua: no callbacks, no promises.
+- **Permissions and limits.** The application approves each permission; memory,
+  instructions, time, timers, and calls are bounded.
+- **Little cost.** An event there and back takes about 25 µs, a plugin starts in
+  about 4 ms (Linux x64), and one that sleeps has no process at all.
+- **Reload on edit.** A new version that does not load leaves the old one
+  running.
 
-Нужен компилятор C (clang, на Linux подойдёт и один gcc): Lua собирается из
-`third_party/lua` через `hook/build.dart`. Команды `dart` запускайте по
-очереди: они делят промежуточные файлы сборки. Тестовые файлы поэтому идут
-по одному (`dart_test.yaml`).
+> **State of the package.** Early: the API may change before 1.0. The sandbox is
+> tested on Linux x64 alone. For Windows, macOS, and Linux arm64 the code is
+> there but has not been run: allow no plugins of strangers there until
+> `dart test` has passed on that system. Flutter has not been tried.
 
-## Плагин
+## A plugin
 
-Каталог с `plugin.json`, `main.lua` и любыми другими модулями:
+A directory with `plugin.json`, `main.lua`, and any other modules:
 
 ```json
 {
@@ -27,115 +30,105 @@ dart test
 }
 ```
 
-`id` — от 1 до 64 знаков `a-z 0-9 _ -`, начинается с буквы. `plugin.json` не
-больше 64 КиБ. Остальные поля движок не разбирает и отдаёт приложению в
-`manifest.fields`.
-
 ```lua
-local format = require("lib.format") -- lib/format.lua в каталоге плагина
+local format = require("lib.format") -- lib/format.lua of the plugin
 
 host.on("message", function(msg)
-  -- Future в Dart, обычный вызов здесь.
+  -- A Future in Dart, an ordinary call here.
   local response = host.http.get("https://api.example.com/weather")
   local weather = host.json.decode(response.body)
   host.storage.set("last", weather.temp)
   return { reply = format.temperature(weather.temp) }
 end)
 
-host.on("pane.*", function(event_data, name) end)  -- имя или шаблон
+host.on("file.*", function(file, event) end) -- a name or a glob
 
 local timer = host.every(60, function() end)
 host.on("sleep", function() host.cancel(timer) end)
 ```
 
-## Приложение
+`id` has from 1 to 64 of `a-z 0-9 _ -` and begins with a letter. Fields that the
+engine does not know are handed to the application in `manifest.fields`.
+
+## The application
+
+```sh
+dart pub add lua_plugins
+```
+
+A plugin runs in a worker, a small program of your package,
+`bin/plugin_worker.dart`:
+
+```dart
+import 'package:lua_plugins/lua_plugins.dart';
+
+Future<void> main() => runPluginWorker();
+```
+
+```sh
+dart build cli --target bin/plugin_worker.dart -o build/worker
+```
+
+Then the host:
 
 ```dart
 final host = PluginHost(
   worker: const PluginWorker('build/worker/bundle/bin/plugin_worker'),
   modules: [jsonModule(), httpModule(), storageModule('data/plugins')],
-  approve: (plugin, permission) => askUser(plugin.id, permission),
-  onIdle: (plugin) => sleepLater(plugin.manifest.id),
+  approve: (plugin, permission) => approved(plugin.id, permission),
   onFailed: (plugin, reason) => tellUser(plugin.manifest.id, reason),
 );
 await host.loadDirectory('plugins/greeter', watch: true);
 final replies = await host.emit('message', {'text': 'Berlin'});
 ```
 
-`approve` вызывается отдельно для каждого права из манифеста и отвечает сразу,
-поэтому решения пользователя нужно получить заранее.
+`approve` is asked for each permission of the manifest and answers at once, so
+the decisions of the user are to be had beforehand. Without it nothing is
+granted.
 
-Без `worker` плагины работают в процессе приложения. Это быстрее, но годится
-только для доверенного кода: такой плагин может повесить приложение.
+Without `worker` plugins run in the process of the application. That is faster
+and fit only for code you trust: such a plugin can hang the application.
 
-`LuaRuntime` можно использовать отдельно, без `PluginHost`.
-
-| Вызов | Что делает |
+| Call | What it does |
 | --- | --- |
-| `load(source, start: false)` | регистрирует плагин спящим, без процесса |
-| `emit(event, payload)` | всем неспящим, у кого есть обработчик; ответы по `id` |
-| `emitTo(id, event, payload:, asked:)` | одному, будит спящий; `EmitResult` |
-| `post(event, payload:, to:)` | то же без ожидания, ошибки идут в `onError` |
-| `sleep(id)` | `sleep`-обработчики и конец копии; `false`, если занят |
+| `load(source, start: false)` | registers a plugin asleep, with no process |
+| `emit(event, payload)` | to all that are not asleep and listen; answers by `id` |
+| `emitTo(id, event, payload:, asked:)` | to one, waking it; an `EmitResult` |
+| `post(event, payload:, to:)` | the same with nobody waiting; errors go to `onError` |
+| `sleep(id)` | runs the `sleep` handlers and ends the process; `false` if busy |
 | `reload(id, source)`, `unload(id)`, `dispose()` | |
 
-У `Plugin` есть `state` (`awake`, `asleep`, `crashed`, `disabled`), `isIdle`,
-`subscriptions` и `handles(event)`.
+`LuaRuntime` runs Lua alone, without a `PluginHost`.
 
-## API для плагинов
+### Building
 
-Отказ приходит в Lua обычной ошибкой, её можно поймать через `pcall`.
+Lua is compiled from its source by a build hook, so a C compiler is needed:
+clang or gcc on Linux, Xcode on macOS, Visual Studio on Windows. Programs with
+build hooks are built with `dart build cli`; `dart compile exe` refuses them.
+The result is `bundle/bin/<name>` and `bundle/lib/`, which go together.
 
-| Функция | Право |
+## What a plugin finds
+
+A refusal is an ordinary Lua error and may be caught with `pcall`.
+
+| Function | Permission |
 | --- | --- |
-| `host.on(event, handler)` | решает `allowEvent` приложения |
-| `host.after(seconds, fn)`, `host.every(seconds, fn)`, `host.cancel(id)` | нет |
-| `host.id`, `host.version`, `print`, `require`, значения `PluginHost.values` | нет |
-| `host.json.encode(value)`, `host.json.decode(text)` | нет |
+| `host.on(event, handler)` | as `allowEvent` of the application says |
+| `host.after(seconds, fn)`, `host.every(seconds, fn)`, `host.cancel(id)` | none |
+| `host.id`, `host.version`, `print`, `require`, what `PluginHost.values` has | none |
+| `host.json.encode(value)`, `host.json.decode(text)` | none |
 | `host.storage.get(key)`, `.set(key, value)`, `.keys(prefix)`, `.usage()` | `storage` |
-| `host.http.get(url, headers)`, `.request{method, url, headers, body}` | `http:<хост>` |
+| `host.http.get(url, headers)`, `.request{method, url, headers, body}` | `http:<host>` |
 
-Ограничения по умолчанию, все настраиваются:
-
-| `PluginLimits` | |
-| --- | --- |
-| `memory` | 16 МиБ памяти Lua |
-| `instructions` | 10 миллионов на вызов обработчика |
-| `timeout` | 10 с работы обработчика, без времени функций хоста |
-| `sleepTimeout` | 2 с на `sleep`, вместе с вызовами хоста |
-| `handlers` | 64 события и таймера одновременно, лишние получают ошибку |
-| `timers` | 16; не чаще раза в секунду и не дальше 30 дней |
-| `subscriptions` | 256 вызовов `host.on` |
-| `crashes`, `crashWindow` | 3 сбоя за 10 минут отключают плагин |
-
-| | `http` | `storage` |
-| --- | --- | --- |
-| Частота | 20 сразу, затем 2 в секунду | 200 сразу, затем 50 в секунду |
-| Объём | запрос 256 КиБ, ответ 1 МиБ после распаковки | 1 МиБ на плагин |
-| Время | 5 секунд на запрос | |
-
-- `http:api.example.com` даёт доступ ровно к этому хосту, без поддоменов. Другой
-  порт указывается явно: `http:api.example.com:8443`.
-- Разрешён только HTTPS. Адреса этого компьютера и локальной сети закрыты, даже
-  если на них указывает DNS одобренного хоста.
-- Редиректы не выполняются: плагин получает ответ 3xx и запрашивает новый адрес
-  сам, с той же проверкой.
-- `storage` держит то, что помещается в JSON (строки не в UTF-8 и таблицы с
-  числовыми ключами не в `1..n` отклоняются). Файл — `plugin-<id>.json` или то,
-  что вернёт `file: (id) => …`. Пишется не чаще раза в полсекунды и всегда в
-  конце работающей копии. Если приложение упадёт, последние полсекунды
-  изменений потеряются.
-- Лишний вывод `print` отбрасывается.
-
-Свой модуль:
+A module of your own:
 
 ```dart
 HostModule(
-  'chat',                    // host.chat.send; имя '' — функции самого host
+  'chat', // host.chat.send; the name '' is for functions of host itself
   permission: 'chat',
   rateLimit: const RateLimit(5, perSecond: 0.5),
   (plugin) {
-    plugin.onEnd(() => chat.forget(plugin.id)); // сон, сбой, выгрузка
+    plugin.onEnd(() => chat.forget(plugin.id)); // sleep, crash, unload
     return {
       'send': (args) async {
         final text = args.firstOrNull;
@@ -148,176 +141,39 @@ HostModule(
 )
 ```
 
-- Функции создаются заново для каждой работающей копии плагина. Состояние,
-  которое должно пережить сон и перезагрузку, держите снаружи, по `plugin.id`.
-- Функция, возвращающая `Future`, должна быть объявлена `async` (или иметь тип
-  `Future<Object?>`): воркер должен знать это заранее.
-- `HostModule.asking` даёт функциям `(asked, args)`: `asked` — то, с чем
-  приложение отправило событие (`emitTo(..., asked: client)`), у таймеров и
-  `emit` это `null`. Так `pick` знает, кого спрашивать.
-- `plugin.scopes('run')` даёт права вида `run:<…>`.
+Check the types and the sizes of the arguments: the functions of the host are
+the border of trust.
 
-## Как устроены обработчики
+## Limits
 
-- Обработчик, ждущий функцию хоста, не задерживает другие.
-- Ждать можно и из корутин самого плагина (`coroutine.wrap`, `resume`): вызов
-  проходит сквозь них. Пока корутина ждёт, `status` отвечает `normal`, а
-  `resume` и `close` из другого обработчика отклоняются.
-- Нельзя ждать из колбэков `gsub` и `sort` и через `callSync`: там C-код не
-  может приостановиться. Синхронные функции там работают.
-- Обработчики одного события в одном плагине идут по очереди.
-- `timeout` считает только время работы: сколько ждать человека, решает
-  приложение. Пока воркер занят дольше `timeout` без ответа (например, внутри
-  C-функции), хост убивает процесс. Ждать «ничего» обработчик не может:
-  каждый незаконченный — это либо долг воркера (под таймером), либо идущий
-  вызов хоста.
+All of them are set with `PluginLimits`, `HttpLimits`, and the arguments of
+`storageModule`.
 
-## Сон и пробуждение
-
-`onIdle` сообщает, что у плагина не идёт ни одного обработчика и не стоит ни
-одного таймера. Сколько ждать перед `sleep(id)`, решает приложение: только оно
-знает об открытых панелях и запущенных программах. Событие, пришедшее пока
-работают `sleep`-обработчики, отменяет сон; гонки нет, так как проверка и
-передача события идут без разрыва. После сна переменные Lua теряются.
-
-Таймеры живут в хосте: воркер без событий не просыпается вовсе, у спящего
-плагина нет ни процесса, ни таймера. Тик, пришедший пока не кончился
-предыдущий, пропускается.
-
-## Воркер: отдельная программа или своя
-
-```dart
-const PluginWorker('lib/plugin_worker')                    // отдельная
-PluginWorker(Platform.resolvedExecutable, arguments: ['plugin-worker'])
-
-Future<void> main(List<String> args) async {
-  // Раньше всего остального: открытое до этого остаётся в песочнице.
-  if (args.firstOrNull == 'plugin-worker') return runPluginWorker();
-  ...
-}
-```
-
-Песочница одинаковая. Разница в памяти (Linux x64, Dart 3.14.1, свой вариант —
-программа `termi`, снимок 9,1 МБ против 1,0 МБ):
-
-| PSS, простаивают | отдельная | своя |
-| --- | --- | --- |
-| 1 воркер | 5,9 МБ | 13,5 МБ |
-| 10 воркеров, на каждый | 2,2 МБ | 6,5 МБ |
-| private каждого следующего | 1,7 МБ | 5,7 МБ |
-| запуск до готовности | 4,2 мс | 6,5 мс |
-
-Оба запуска измерены через одну и ту же обёртку `sh`; без неё отдельный воркер
-готов за 3,4–3,9 мс.
-
-Поэтому рекомендуется отдельная программа.
-
-## Сборка
-
-`dart compile exe` отказывается собирать программу с build hooks, нужен
-`dart build cli` (его же делают `dart run` и `dart test`). Результат —
-`bundle/bin/<имя>` и `bundle/lib/` со снимком и `liblua_bridge`; переносить их
-нужно вместе.
-
-Если `liblua_bridge` нет, `luaAvailable` равно `false`, `LuaRuntime` и загрузка
-плагина дают `LuaException` с объяснением, а воркер пишет то же в stderr.
-Манифесты, чтение плагинов, права и модули работают. Хосту с отдельным
-воркером своя библиотека не нужна.
-
-`DART_VM_FLAGS` на программы `dart build cli` не действует, так что размер
-кучи воркера снаружи не задать.
-
-## Защита от посторонних плагинов
-
-| Угроза | Что её останавливает |
+| `PluginLimits` | Default |
 | --- | --- |
-| Бесконечный цикл в Lua | лимит инструкций |
-| Зависание внутри C-функции Lua | `limits.timeout`, затем процесс завершается |
-| Расход памяти | лимит памяти Lua |
-| Уязвимость в самой Lua | песочница ОС: нет файлов пользователя, сети и запуска программ |
-| Дескрипторы, оставленные открытыми приложением | воркер закрывает их до песочницы (Linux) |
-| Секреты в окружении | воркер запускается с пустым окружением |
-| Поддельные сообщения воркера | проверка протокола, нарушитель завершается |
-| Воркер шлёт и не читает | очередь к нему ограничена 64 МиБ |
-| Лишние права | разрешения проверяет приложение, а не воркер |
+| `memory` | 16 MiB of Lua memory |
+| `instructions` | 10 million for a call of a handler |
+| `timeout` | 10 s that a handler runs, without the time of host functions |
+| `sleepTimeout` | 2 s for `sleep`, host functions included |
+| `handlers` | 64 events and timers at once; more get an error |
+| `timers` | 16, from 1 second to 30 days each |
+| `subscriptions` | 256 calls of `host.on` |
+| `crashes`, `crashWindow` | 3 crashes in 10 minutes disable the plugin |
 
-- Воркер отвечает на каждое сообщение хоста ровно одним (результат или вызов),
-  лишнее сообщение — нарушение.
-- После сбоя процесс запускается снова при следующем событии. Сон, перезагрузка
-  и выгрузка сбоями не считаются; неудачный запуск считается.
-- Если песочница ОС не включилась, плагин не запустится, пока не указан
-  `allowWithoutOsSandbox: true`.
-
-| ОС | Песочница | Проверено |
+| | `http` | `storage` |
 | --- | --- | --- |
-| Linux x64 | seccomp | тестами |
-| Linux arm64 | seccomp | только код |
-| Windows 10+ | AppContainer и job object | только сборка |
-| macOS | Seatbelt (`sandbox_init`) | только сборка |
+| Calls | 20 at once, then 2 a second | 200 at once, then 50 a second |
+| Size | request 256 KiB, response 1 MiB decompressed | 1 MiB for a plugin |
+| Time | 5 seconds for a request | |
 
-**На Windows и macOS не полагайтесь на песочницу, пока там не прошёл
-`dart test`.** Тест `the sandbox blocks what a hijacked worker would try`
-пробует запрещённое по-настоящему: файлы, `/proc`, сеть и сокеты, программы,
-сигналы (в том числе через `fcntl`), `ptrace`, `io_uring`, `memfd`, `prctl`,
-пространства имён, исполняемую память и унаследованные дескрипторы. Его
-запускает `.github/workflows/test.yml`. Дескрипторы закрываются только на
-Linux.
+## More
 
-Особенности Windows:
+- [Guide](doc/guide.md): handlers and coroutines, sleep, reload, values, the
+  worker inside your own program, how the package is made.
+- [Security](doc/security.md): what stops what, the sandboxes, and what is left
+  to the application.
+- `example/`: a host with a plugin that works and one that attacks it.
 
-- Воркер запускает сам себя в AppContainer, поэтому на плагин два процесса.
-- При первом запуске он открывает группе ALL APPLICATION PACKAGES чтение своего
-  каталога. В Program Files это право есть и так. Не храните рядом секреты.
-- Файлы, открытые этой группе, например системные, остаются доступны для чтения.
-
-Что остаётся на стороне приложения:
-
-- **Функции хоста и есть граница доверия.** В своих модулях проверяйте типы и
-  размеры аргументов и задавайте `rateLimit`.
-- `id` плагина ничем не подтверждён. Плагин с чужим `id` получит чужое
-  хранилище, поэтому при установке нужна проверка автора, например подпись.
-- Текст исключения из функции хоста виден плагину. Не кладите туда секреты.
-- Если взломан сам воркер, лимит памяти Lua его не удержит, и он может тратить
-  процессор. Жёсткий предел задаётся снаружи, например через cgroups.
-
-## Перезагрузка
-
-- `host.reload(id, source)` или `loadDirectory(..., watch: true)`.
-- Если новая версия не загрузилась, продолжает работать старая.
-- Уже начатые обработчики завершаются на старой версии, её таймеры снимаются.
-- Переменные Lua теряются. Хранилище и счётчики частоты сохраняются.
-- `approve` вызывается заново: новая версия может попросить больше прав.
-- Отключённый за сбои плагин включается.
-
-## Устройство
-
-| Файл | Роль |
-| --- | --- |
-| `native/lua_bridge.c` | ошибки, лимиты, приостановка вызовов |
-| `native/worker.c` | песочницы ОС, ввод-вывод и таймер воркера |
-| `lib/src/lua_runtime.dart` | значения, вызовы в обе стороны, async, корутины |
-| `lib/src/plugin_instance.dart` | копия плагина в текущем процессе, `PluginPort` |
-| `lib/src/worker_plugin.dart` | копия в отдельном процессе, сторона хоста |
-| `lib/src/worker_main.dart` | то же, сторона воркера |
-| `lib/src/wire.dart` | формат сообщений |
-| `lib/src/plugin_host.dart` | разрешения, события, таймеры, сон, сбои, перезагрузка |
-| `lib/src/glob.dart` | шаблоны имён событий |
-| `lib/src/host_module.dart`, `rate_limit.dart` | основа для модулей API |
-| `lib/src/api/` | модули `http`, `storage`, `json` |
-
-- Мост на C нужен потому, что `lua_error` делает `longjmp`, а он не должен
-  проходить через кадры Dart.
-- Каждый вызов из Dart идёт в своей корутине. Когда функция хоста возвращает
-  `Future`, корутина приостанавливается и продолжается после его завершения.
-
-## Значения
-
-- Таблица с ключами `1..n` становится `List`, остальные, включая пустую, `Map`.
-- Строка не в UTF-8 становится `Uint8List`.
-- Таблицы копируются. Циклические и глубже 64 уровней дают ошибку.
-- Функцию Lua нельзя передать из воркера в функцию хоста, только в `host.on`,
-  `host.after` и `host.every`.
-
-## Не проверено
-
-Запускалось только на Linux x64.
+Issues and changes are welcome at
+[github.com/pro100andrey/lua_plugins](https://github.com/pro100andrey/lua_plugins).
+The package is under the MIT licence; so is Lua, whose source it carries.

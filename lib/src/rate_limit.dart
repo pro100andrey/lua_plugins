@@ -1,8 +1,12 @@
 /// Allows [burst] calls at once and [perSecond] calls per second after that.
 class RateLimit {
+  /// [burst] calls at once, then [perSecond] a second.
   const RateLimit(this.burst, {required this.perSecond});
 
+  /// Calls that may be made at once.
   final int burst;
+
+  /// Calls that become possible again each second.
   final double perSecond;
 }
 

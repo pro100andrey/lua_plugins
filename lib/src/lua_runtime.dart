@@ -29,10 +29,15 @@ typedef HostFunction = FutureOr<Object?> Function(List<Object?> args);
 bool isAsync(HostFunction function) =>
     function is Future<Object?> Function(List<Object?>);
 
+/// An error of Lua code, or a refusal of the engine.
 class LuaException implements Exception {
+  /// An error with what Lua says of it.
   LuaException(this.message, [this.traceback]);
 
+  /// The error alone, such as `main.lua:3: attempt to index a nil value`.
   final String message;
+
+  /// The error with the calls that led to it, where there are any.
   final String? traceback;
 
   @override
@@ -148,8 +153,16 @@ class _Call {
   Future<Object?>? awaiting;
 }
 
-/// An isolated, sandboxed Lua state.
+/// An isolated Lua state, without the libraries that reach files, programs, or
+/// native code.
+///
+/// It runs in the current process: code that is not trusted belongs in a
+/// worker, see `PluginWorker`.
 class LuaRuntime {
+  /// A state that may take [memoryLimit] bytes. Each call into it may execute
+  /// [instructionLimit] instructions and run for [timeLimit].
+  ///
+  /// Throws a [LuaException] where [luaAvailable] is false.
   factory LuaRuntime({
     int memoryLimit = 16 * 1024 * 1024,
     int instructionLimit = 10000000,
@@ -218,11 +231,13 @@ class LuaRuntime {
   /// The Lua thread that is calling into Dart right now, or [nullptr].
   L _caller = nullptr;
 
+  /// Bytes of memory that the state holds.
   int get memoryUsed {
     _checkUsable();
     return lb_memory_used(_state);
   }
 
+  /// Sets the global [name] to [value], which may hold [HostFunction]s.
   void setGlobal(String name, Object? value) {
     _checkUsable();
     _guardStack(_state, () {
@@ -250,9 +265,11 @@ class LuaRuntime {
     });
   }
 
+  /// Compiles and runs [source], and returns its first result.
   Future<Object?> run(String source, {String name = 'chunk'}) =>
       compile(source, name: name).call();
 
+  /// Frees the state. Calls that wait for a host function end with an error.
   void dispose() {
     if (_disposed) return;
     if (_current != null) throw StateError('Lua is running');

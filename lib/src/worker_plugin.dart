@@ -8,10 +8,15 @@ import 'plugin_instance.dart';
 import 'plugin_source.dart';
 import 'wire.dart';
 
-/// How to start a worker process: a program of its own, built with
+/// How to start a worker process.
+///
+/// Either a program of its own, which has a `main` that calls
+/// `runPluginWorker` and is built with
 /// `dart build cli --target bin/plugin_worker.dart`, or the program of the
-/// application with [arguments] on which it calls `runPluginWorker`.
+/// application with [arguments] on which it calls `runPluginWorker`. The first
+/// takes less memory.
 class PluginWorker {
+  /// Starts [executable] with [arguments] for each plugin.
   const PluginWorker(
     this.executable, {
     this.arguments = const [],
@@ -23,6 +28,7 @@ class PluginWorker {
   /// that bundle.
   final String executable;
 
+  /// What the program is started with.
   final List<String> arguments;
 
   /// The worker confines itself with seccomp on Linux, an AppContainer on

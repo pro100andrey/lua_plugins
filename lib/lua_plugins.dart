@@ -1,3 +1,10 @@
+/// Plugins written in Lua for Dart programs.
+///
+/// A [PluginHost] loads plugins, gives them functions by [HostModule]s, and
+/// delivers events to them. With a [PluginWorker] each runs in a sandboxed
+/// process of its own. [LuaRuntime] is the engine alone.
+library;
+
 export 'src/lua_runtime.dart'
     show HostFunction, LuaException, LuaFunction, LuaRuntime, luaAvailable;
 export 'src/api/http.dart' show HttpLimits, httpModule;

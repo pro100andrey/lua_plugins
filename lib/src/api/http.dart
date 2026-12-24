@@ -6,7 +6,9 @@ import 'dart:typed_data';
 import '../host_module.dart';
 import '../rate_limit.dart';
 
+/// What a request of [httpModule] may take.
 class HttpLimits {
+  /// The limits, each with its default.
   const HttpLimits({
     this.timeout = const Duration(seconds: 5),
     this.maxRequestBody = 256 * 1024,
@@ -19,9 +21,10 @@ class HttpLimits {
   /// expires, the plugin is killed instead of getting an error.
   final Duration timeout;
 
+  /// Bytes of the body of a request.
   final int maxRequestBody;
 
-  /// After decompression.
+  /// Bytes of the body of a response, after decompression.
   final int maxResponseBody;
 
   /// Allows `http://`.
