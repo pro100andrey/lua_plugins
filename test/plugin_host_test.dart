@@ -239,7 +239,7 @@ void main() {
     test('kills a plugin stuck in C and restarts it', () async {
       host = createHost(
         const PluginWorker(workerPath),
-        timeout: const Duration(seconds: 1),
+        timeout: Duration(seconds: patience),
       );
       await host.load(plugin('$hang$ok', id: 'bad'));
       await host.load(plugin(ok, id: 'good'));
@@ -248,7 +248,10 @@ void main() {
         await host.emit('hang');
       }
       expect(errors, hasLength(3));
-      expect(errors, everyElement(contains('did not finish in 1000 ms')));
+      expect(
+        errors,
+        everyElement(contains('did not finish in ${1000 * patience} ms')),
+      );
 
       expect(await host.emit('e'), {'good': 'ok'});
       expect(errors.last, contains('disabled after 3 crashes'));

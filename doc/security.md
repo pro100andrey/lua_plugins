@@ -43,6 +43,8 @@ On Windows:
 
 - The worker starts itself again in an AppContainer, so a plugin has two
   processes. The container has no profile, so nothing of it stays behind.
+- A start takes longer: 0.2 to 0.8 s, measured in a virtual machine on a busy
+  computer, where Linux takes some milliseconds.
 - It needs the session of a user, with a desktop. A host that runs as a service
   or was started over ssh cannot start workers: they fail and say so.
 - The first start lets the group ALL APPLICATION PACKAGES read the directory of

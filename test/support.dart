@@ -9,6 +9,10 @@ const workerPath = 'build/worker/bundle/bin/plugin_worker';
 const probePath = 'build/probe/bundle/bin/sandbox_probe';
 final exe = Platform.isWindows ? '.exe' : '';
 
+/// By how much the short limits of tests are longer: a worker has to start
+/// within them, which takes some milliseconds, but up to a second on Windows.
+final patience = Platform.isWindows ? 4 : 1;
+
 Matcher luaError(String text) => throwsA(
   isA<LuaException>().having((e) => e.message, 'message', contains(text)),
 );

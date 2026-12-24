@@ -51,7 +51,7 @@ class Bench {
                 return null;
               },
               'block': (args) {
-                sleep(const Duration(milliseconds: 700));
+                sleep(Duration(milliseconds: 700 * patience));
                 return 'unblocked';
               },
               'later': (args) => Future<Object?>.value(1),
@@ -342,7 +342,9 @@ void main() {
         test('does not count the wait for the host', () async {
           host.dispose();
           host = bench.create(
-            limits: const PluginLimits(timeout: Duration(milliseconds: 500)),
+            limits: PluginLimits(
+              timeout: Duration(milliseconds: 500 * patience),
+            ),
           );
           await host.load(
             plugin('''
@@ -353,7 +355,7 @@ void main() {
           final running = ask('e');
           for (var i = 0; i < 2; i++) {
             await until(() => bench.forms.length == i + 1);
-            await pause(700);
+            await pause(700 * patience);
             bench.forms[i].complete('$i');
           }
           expect(await running, '01');
@@ -363,7 +365,9 @@ void main() {
         test('does not count a slow synchronous function', () async {
           host.dispose();
           host = bench.create(
-            limits: const PluginLimits(timeout: Duration(milliseconds: 500)),
+            limits: PluginLimits(
+              timeout: Duration(milliseconds: 500 * patience),
+            ),
           );
           await host.load(
             plugin('host.on("e", function() return host.block() end)'),
@@ -375,8 +379,8 @@ void main() {
         test('counts all it runs between those waits', () async {
           host.dispose();
           host = bench.create(
-            limits: const PluginLimits(
-              timeout: Duration(milliseconds: 400),
+            limits: PluginLimits(
+              timeout: Duration(milliseconds: 400 * patience),
               instructions: 1 << 40,
               memory: 64 << 20,
             ),
@@ -645,9 +649,9 @@ void main() {
     setUp(() {
       bench = Bench(const PluginWorker(workerPath));
       host = bench.create(
-        limits: const PluginLimits(
-          timeout: Duration(milliseconds: 500),
-          crashWindow: Duration(seconds: 3),
+        limits: PluginLimits(
+          timeout: Duration(milliseconds: 500 * patience),
+          crashWindow: Duration(seconds: 3 * patience),
         ),
       );
     });
@@ -660,7 +664,7 @@ void main() {
       expect(plug.state, PluginState.crashed);
       await host.emit('hang');
       // The first two are forgotten by now.
-      await pause(3100);
+      await pause(3000 * patience + 100);
       await host.emit('hang');
       expect(plug.state, PluginState.crashed);
       await host.emit('hang');
@@ -707,9 +711,12 @@ void main() {
       );
       addTearDown(flood.cancel);
       await hung;
-      expect(watch.elapsedMilliseconds, lessThan(2000));
+      expect(watch.elapsedMilliseconds, lessThan(2000 * patience));
       flood.cancel();
-      expect(bench.errors.first, contains('did not finish in 500 ms'));
+      expect(
+        bench.errors.first,
+        contains('did not finish in ${500 * patience} ms'),
+      );
     });
 
     test('a missing worker program is an error of the load', () async {
