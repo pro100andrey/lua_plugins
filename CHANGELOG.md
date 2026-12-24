@@ -10,7 +10,7 @@ First release.
   the others.
 - With `PluginWorker` each plugin runs in a process of its own, confined with
   seccomp on Linux, an AppContainer on Windows, and Seatbelt on macOS. Tested on
-  Linux x64, Windows 11 x64, and macOS 26 on Apple silicon.
+  Linux x64 and arm64, Windows 11 x64, and macOS 26 on Apple silicon.
 - Permissions that the application approves, limits of memory, instructions,
   time, timers, and handlers, and a limit of calls for each module.
 - Timers, globs on event names, and sleep: a plugin with nothing to do has no

@@ -360,6 +360,30 @@ void main() {
       if (Platform.isLinux) expect(spared, 0);
     });
 
+    test('opens to the sandbox a file that its folder does not', () async {
+      final dir = await Directory.systemTemp.createTemp('lua_access');
+      addTearDown(() => dir.delete(recursive: true));
+      final bundle = Directory(p.join(dir.path, 'bundle'))..createSync();
+      // Folders below are open to AppContainers, the files in them are not.
+      final granted = await Process.run('icacls', [
+        bundle.path, '/grant', '*S-1-15-2-1:(CI)(RX)', //
+      ]);
+      expect(granted.exitCode, 0, reason: '${granted.stdout}');
+      final built = Directory(p.dirname(p.dirname(probePath)));
+      for (final entry in built.listSync(recursive: true)) {
+        if (entry is! File) continue;
+        final path = p.relative(entry.path, from: built.path);
+        final copy = File(p.join(bundle.path, path));
+        copy.parent.createSync(recursive: true);
+        entry.copySync(copy.path);
+      }
+      final result = await Process.run(
+        p.join(bundle.path, 'bin', '${p.basename(probePath)}$exe'),
+        ['sandboxed', dir.path, '4', '4'],
+      );
+      expect('${result.stdout}${result.stderr}', startsWith('worked:'));
+    }, testOn: 'windows');
+
     test('a worker keeps no descriptor of its parent', () async {
       host = createHost(
         PluginWorker(

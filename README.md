@@ -14,9 +14,9 @@ it, and cannot take the application down with it.
   running.
 
 > **State of the package.** Early: the API may change before 1.0. It is tested on
-> Linux x64, Windows 11 x64, and macOS 26 on Apple silicon. For Linux arm64 the
-> code is there but has not been run: allow no plugins of strangers there until
-> `dart test` has passed on that system. Flutter has not been tried.
+> Linux x64 and arm64, Windows 11 x64, and macOS 26 on Apple silicon. On other
+> systems allow no plugins of strangers until `dart test` has passed there.
+> Flutter has not been tried.
 
 ## A plugin
 

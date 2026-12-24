@@ -320,44 +320,60 @@ static int container_state(void) {
   return state;
 }
 
-/* Lets AppContainers read the directory of the worker, as they already can in
-   Program Files. Does nothing if they have access. */
-static int allow_reading(wchar_t *directory) {
-  const DWORD access = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+/* Lets AppContainers read a file, or a directory with all that is in it, as
+   they already can in Program Files. */
+static int allow_reading(wchar_t *path, DWORD inheritance) {
   PSID packages = NULL; /* ALL APPLICATION PACKAGES */
   PACL old = NULL, updated = NULL;
   PSECURITY_DESCRIPTOR descriptor = NULL;
-  int ok = 0;
+  EXPLICIT_ACCESS_W entry = {0};
   if (!ConvertStringSidToSidW(L"S-1-15-2-1", &packages)) return 0;
-  if (GetNamedSecurityInfoW(directory, SE_FILE_OBJECT,
-                            DACL_SECURITY_INFORMATION, NULL, NULL, &old, NULL,
-                            &descriptor) == ERROR_SUCCESS) {
-    for (DWORD i = 0; old && !ok && i < old->AceCount; i++) {
-      ACCESS_ALLOWED_ACE *ace;
-      if (GetAce(old, i, (void **)&ace) &&
-          ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
-          (ace->Mask & access) == access &&
-          EqualSid((PSID)&ace->SidStart, packages))
-        ok = 1;
-    }
-    if (!ok) {
-      EXPLICIT_ACCESS_W entry = {0};
-      entry.grfAccessPermissions = access;
-      entry.grfAccessMode = GRANT_ACCESS;
-      entry.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
-      entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
-      entry.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
-      entry.Trustee.ptstrName = (LPWSTR)packages;
-      ok = SetEntriesInAclW(1, &entry, old, &updated) == ERROR_SUCCESS &&
-           SetNamedSecurityInfoW(directory, SE_FILE_OBJECT,
+  entry.grfAccessPermissions = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+  entry.grfAccessMode = GRANT_ACCESS;
+  entry.grfInheritance = inheritance;
+  entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+  entry.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+  entry.Trustee.ptstrName = (LPWSTR)packages;
+  int ok = GetNamedSecurityInfoW(path, SE_FILE_OBJECT,
+                                 DACL_SECURITY_INFORMATION, NULL, NULL, &old,
+                                 NULL, &descriptor) == ERROR_SUCCESS &&
+           SetEntriesInAclW(1, &entry, old, &updated) == ERROR_SUCCESS &&
+           SetNamedSecurityInfoW(path, SE_FILE_OBJECT,
                                  DACL_SECURITY_INFORMATION, NULL, NULL,
                                  updated, NULL) == ERROR_SUCCESS;
-    }
-  }
   LocalFree(updated);
   LocalFree(descriptor);
   LocalFree(packages);
   return ok;
+}
+
+/* Opens the file with the rights of the token and returns the error, or 0. The
+   rights written on the file alone would not tell: those of the directories
+   above and of the disk count too. */
+static DWORD open_as(HANDLE token, const wchar_t *path) {
+  DWORD error = 0;
+  if (!ImpersonateLoggedOnUser(token)) return GetLastError();
+  HANDLE file = CreateFileW(path, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
+                            FILE_SHARE_READ | FILE_SHARE_DELETE, NULL,
+                            OPEN_EXISTING, 0, NULL);
+  if (file == INVALID_HANDLE_VALUE)
+    error = GetLastError();
+  else
+    CloseHandle(file);
+  if (!RevertToSelf()) TerminateProcess(GetCurrentProcess(), 1);
+  return error;
+}
+
+/* Lets the token read a file of the bundle. Changes nothing if it can. */
+static int make_readable(HANDLE token, wchar_t *file, wchar_t *bundle) {
+  DWORD error = open_as(token, file);
+  if (error && allow_reading(bundle, SUB_CONTAINERS_AND_OBJECTS_INHERIT))
+    error = open_as(token, file);
+  /* One that inherits nothing, as after a move from elsewhere. */
+  if (error && allow_reading(file, NO_INHERITANCE)) error = open_as(token, file);
+  if (error)
+    fprintf(stderr, "the sandbox cannot read %ls: error %lu\n", file, error);
+  return error == 0;
 }
 
 /* Finds <bundle> in <bundle>/bin/worker.exe. Other layouts are refused, so
@@ -428,16 +444,25 @@ static HANDLE new_job(void) {
 
 /* Returns only on failure. */
 static void run_in_container(void) {
-  static wchar_t executable[32768], directory[32768];
+  static wchar_t executable[32768], library[32768], directory[32768];
+  HMODULE module = NULL;
   DWORD length = GetModuleFileNameW(NULL, executable, 32768);
   if (length == 0 || length >= 32768) return;
+  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                              GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          (LPCWSTR)(void *)run_in_container, &module))
+    return;
+  length = GetModuleFileNameW(module, library, 32768);
+  if (length == 0 || length >= 32768) return;
   if (!bundle_directory(executable, directory)) return;
-  if (!allow_reading(directory)) return;
 
   HANDLE job = new_job();
   PSID container = new_container();
   HANDLE token = container ? new_token(container) : NULL;
   if (!job || !token) return;
+  if (!make_readable(token, executable, directory) ||
+      !make_readable(token, library, directory))
+    return;
 
   STARTUPINFOEXW startup = {0};
   startup.StartupInfo.cb = sizeof startup;

@@ -27,7 +27,7 @@ over stdin and stdout, and is not trusted by it.
 | System | Sandbox | Verified |
 | --- | --- | --- |
 | Linux x64 | seccomp | by tests |
-| Linux arm64 | seccomp | not run |
+| Linux arm64 | seccomp | by tests |
 | Windows 11 x64 | AppContainer and a job object | by tests |
 | Windows 10 | the same | not run |
 | macOS 26, Apple silicon | Seatbelt (`sandbox_init`) | by tests |
@@ -58,8 +58,10 @@ On Windows:
   computer, where Linux takes some milliseconds.
 - It needs the session of a user, with a desktop. A host that runs as a service
   or was started over ssh cannot start workers: they fail and say so.
-- The first start lets the group ALL APPLICATION PACKAGES read the directory of
-  the worker. In Program Files it may read it anyway. Keep no secrets there.
+- If the sandbox cannot read the worker, the first start lets the group ALL
+  APPLICATION PACKAGES read its directory. In Program Files it may read it
+  anyway. Keep no secrets there. Where that does not help, the worker fails and
+  names the file and the error.
 - Files open to that group, such as those of the system, can still be read.
 
 ## The module `http`
