@@ -52,8 +52,9 @@ An event that comes while the `sleep` handlers run calls the sleep off; there is
 no gap in between for it to be lost in. The Lua variables of a plugin do not
 outlive its sleep.
 
-Timers are kept by the host: a worker with no events never wakes, and a plugin
-asleep has neither a process nor a timer. A tick that comes before the last one
+A plugin with a timer standing is not idle and is not put to sleep: one that
+wants to sleep cancels its `every`. Timers are kept by the host: a worker with
+no events never wakes, and a plugin asleep has neither a process nor a timer. A tick that comes before the last one
 has ended is left out.
 
 ## Reload

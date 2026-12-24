@@ -1,4 +1,4 @@
-/// A program that is its own plugin worker, as `termi plugin-worker` would be.
+/// A program that is its own plugin worker.
 ///
 /// `plugin-worker` runs as one; with nothing it starts itself as the worker of
 /// one plugin and prints what the plugin answers.

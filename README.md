@@ -43,8 +43,9 @@ end)
 
 host.on("file.*", function(file, event) end) -- a name or a glob
 
-local timer = host.every(60, function() end)
-host.on("sleep", function() host.cancel(timer) end)
+local timer = host.every(60, function() end) -- no sleep while it stands
+host.on("stop", function() host.cancel(timer) end)
+host.on("sleep", function() end) -- the last words before the process ends
 ```
 
 `id` has from 1 to 64 of `a-z 0-9 _ -` and begins with a letter. Fields that the
