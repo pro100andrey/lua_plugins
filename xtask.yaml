@@ -35,22 +35,33 @@ tasks:
     desc: run all tests, those of the sandbox included
     gate: [check]
     needs: [get]
+    in: packages/lua_plugins
+    run: [dart, test, --reporter=expanded]
+
+  test-core:
+    desc: run the tests of lua_plugins_core, which has no native code
+    gate: [check]
+    needs: [get]
+    in: packages/lua_plugins_core
     run: [dart, test, --reporter=expanded]
 
   hidden-path:
     desc: test that a worker says why it cannot start on such a Windows
     gate: [refusal]
     needs: [get]
+    in: packages/lua_plugins
     run: [dart, test, --reporter=expanded, test/hidden_path.dart]
 
   worker:
-    desc: build the program that runs a plugin, into build/worker
+    desc: build the program that runs a plugin, into its build/worker
     needs: [get]
+    in: packages/lua_plugins
     run: [dart, build, cli, --target, bin/plugin_worker.dart, -o, build/worker]
 
   example:
     desc: run the example, where one plugin breaks on purpose
     needs: [worker]
+    in: packages/lua_plugins
     run: [dart, run, example/main.dart]
 
   ready:
@@ -58,8 +69,14 @@ tasks:
     needs: [get]
     do: ready
 
-  # By hand only, so in no gate: an upload cannot be taken back.
+  # By hand only, so in no gate: an upload cannot be taken back. The core goes
+  # first, as the engine depends on it.
+  publish-core:
+    desc: publish lua_plugins_core to pub.dev and tag the version
+    needs: [validate, format, analyze, test-core, ready]
+    do: publish-core
+
   publish:
-    desc: publish to pub.dev and tag the version
-    needs: [validate, format, analyze, test, ready]
+    desc: publish lua_plugins to pub.dev and tag the version
+    needs: [validate, format, analyze, test, test-core, ready]
     do: publish

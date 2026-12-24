@@ -1,0 +1,36 @@
+name: lua_plugins
+description: >-
+  Plugins in Lua 5.4 for Dart programs: each in a sandboxed process of its own,
+  with permissions, limits, timers, sleep, and reload on edit.
+version: 0.2.0
+repository: https://github.com/pro100andrey/lua_plugins/tree/main/packages/lua_plugins
+issue_tracker: https://github.com/pro100andrey/lua_plugins/issues
+topics:
+  - lua
+  - plugins
+  - scripting
+  - sandbox
+  - ffi
+
+environment:
+  sdk: ^3.10.0
+resolution: workspace
+
+# The engine is a native library, and a plugin of a stranger needs a process.
+platforms:
+  linux:
+  macos:
+  windows:
+
+dependencies:
+  code_assets: ^2.2.0
+  ffi: ^2.2.0
+  hooks: ^2.2.0
+  lua_plugins_core: ^0.2.0
+  native_toolchain_c: ^0.19.7
+  path: ^1.9.1
+  watcher: ^1.2.1
+
+dev_dependencies:
+  lints: ^6.1.0
+  test: ^1.34.0
