@@ -22,7 +22,7 @@ Future<void> main(List<String> args) async {
   // The sandbox must come first, as in the worker. Pipes and sockets that Dart
   // opened earlier would make its event loop spin.
   if (mode == 'sandboxed' && lb_sandbox() == 0) {
-    print('no sandbox');
+    print('no sandbox: ${lb_sandbox_reason().cast<Utf8>().toDartString()}');
     return;
   }
 

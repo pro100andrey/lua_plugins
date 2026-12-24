@@ -68,6 +68,10 @@ LB_EXPORT void lb_alarm(int seconds) {
  * undone. Returns 1 on success, 0 if the sandbox is unavailable.
  */
 
+/* Why it is unavailable, where that is known. */
+static char sandbox_reason[1024];
+LB_EXPORT const char *lb_sandbox_reason(void) { return sandbox_reason; }
+
 #if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
 #include <dirent.h>
 #include <errno.h>
@@ -372,7 +376,31 @@ static int make_readable(HANDLE token, wchar_t *file, wchar_t *bundle) {
   /* One that inherits nothing, as after a move from elsewhere. */
   if (error && allow_reading(file, NO_INHERITANCE)) error = open_as(token, file);
   if (error)
-    fprintf(stderr, "the sandbox cannot read %ls: error %lu\n", file, error);
+    snprintf(sandbox_reason, sizeof sandbox_reason,
+             "it cannot read the worker, error %lu", error);
+  return error == 0;
+}
+
+/* Whether a program with the token can learn on which drive its file is. Dart
+   asks that as it starts and, refused, takes itself for a program without
+   code. Some installations keep AppContainers from the mount manager, which
+   has the answer. */
+static int can_find_itself(HANDLE token, const wchar_t *file) {
+  wchar_t unused[1];
+  DWORD error = 0;
+  if (!ImpersonateLoggedOnUser(token)) return 0;
+  HANDLE handle = CreateFileW(file, 0, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                              FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  if (handle == INVALID_HANDLE_VALUE ||
+      !GetFinalPathNameByHandleW(handle, unused, 0, VOLUME_NAME_DOS))
+    error = GetLastError();
+  if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+  if (!RevertToSelf()) TerminateProcess(GetCurrentProcess(), 1);
+  if (error)
+    snprintf(sandbox_reason, sizeof sandbox_reason,
+             "this Windows does not tell a sandboxed program its own path, "
+             "which Dart needs to start, error %lu",
+             error);
   return error == 0;
 }
 
@@ -461,7 +489,8 @@ static void run_in_container(void) {
   HANDLE token = container ? new_token(container) : NULL;
   if (!job || !token) return;
   if (!make_readable(token, executable, directory) ||
-      !make_readable(token, library, directory))
+      !make_readable(token, library, directory) ||
+      !can_find_itself(token, executable))
     return;
 
   STARTUPINFOEXW startup = {0};

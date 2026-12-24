@@ -101,7 +101,9 @@ class _Worker {
 
   Future<EmitResult> _start(Map<Object?, Object?> config) async {
     if (config['requireSandbox'] == true && !_sandboxed) {
-      throw 'the OS sandbox is not available on this system';
+      final reason = lb_sandbox_reason().cast<Utf8>().toDartString();
+      throw 'the OS sandbox is not available on this system'
+          '${reason.isEmpty ? '' : ': $reason'}';
     }
     final timeout = Duration(
       milliseconds: config['timeoutMilliseconds'] as int,

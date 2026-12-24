@@ -15,8 +15,11 @@ it, and cannot take the application down with it.
 
 > **State of the package.** Early: the API may change before 1.0. It is tested on
 > Linux x64 and arm64, Windows 11 x64, and macOS 26 on Apple silicon. On other
-> systems allow no plugins of strangers until `dart test` has passed there.
-> Flutter has not been tried.
+> systems allow no plugins of strangers until `dart test` has passed there. On
+> many installations of Windows [workers do not start yet][windows]. Flutter has
+> not been tried.
+
+[windows]: doc/security.md#windows-that-hides-the-path-of-a-program
 
 ## A plugin
 

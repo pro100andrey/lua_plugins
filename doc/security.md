@@ -61,8 +61,32 @@ On Windows:
 - If the sandbox cannot read the worker, the first start lets the group ALL
   APPLICATION PACKAGES read its directory. In Program Files it may read it
   anyway. Keep no secrets there. Where that does not help, the worker fails and
-  names the file and the error.
+  gives the error.
 - Files open to that group, such as those of the system, can still be read.
+
+### Windows that hides the path of a program
+
+Dart asks Windows for its own path as it starts. The answer comes from the mount
+manager, which some installations keep from AppContainers. No worker starts
+there, and the error says that Windows does not tell a sandboxed program its own
+path. The rest of the application is not affected.
+
+This was seen on the machines of GitHub, with Windows Server 2025. Users of
+other programs report it for Windows 11 24H2 and 25H2
+([microsoft/mxc#1464](https://github.com/microsoft/mxc/issues/1464)). Build
+26300 of Windows 11 does not have it. An application cannot get around it: the
+question is asked before any code of the worker runs.
+
+For a machine that runs tests, an administrator can open the mount manager until
+Windows restarts:
+
+```sh
+dart run tool/open_mount_manager.dart
+```
+
+That gives every AppContainer the right to ask which drive a volume is, as build
+26300 does. It changes the whole system, so an application should not do it to
+its users.
 
 ## The module `http`
 

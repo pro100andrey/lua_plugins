@@ -70,6 +70,9 @@ external void lb_alarm(int seconds);
 @Native<Int Function()>()
 external int lb_sandbox();
 
+@Native<Pointer<Char> Function()>()
+external Pointer<Char> lb_sandbox_reason();
+
 // Lua C API.
 
 @Native<L Function(L)>(isLeaf: true)
