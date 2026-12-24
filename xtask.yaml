@@ -1,0 +1,58 @@
+version: 1
+entry: tool/xtask.dart
+
+# `quick` before a commit, `check` before a push and on GitHub.
+gates: [quick, check]
+
+tasks:
+  validate:
+    desc: validate xtask.yaml
+    gate: [quick, check]
+    run: [dart, run, tool/xtask.dart, --validate]
+
+  workflows:
+    desc: fail if a step on GitHub runs anything but a gate
+    gate: [quick, check]
+    run: [dart, run, tool/xtask.dart, --check-ci]
+
+  get:
+    desc: resolve the dependencies
+    run: [dart, pub, get]
+
+  format:
+    desc: check the formatting
+    gate: [quick, check]
+    run: [dart, format, --output=none, --set-exit-if-changed, .]
+
+  analyze:
+    desc: run static analysis with fatal infos
+    gate: [quick, check]
+    needs: [get]
+    run: [dart, analyze, --fatal-infos]
+
+  test:
+    desc: run all tests, those of the sandbox included
+    gate: [check]
+    needs: [get]
+    run: [dart, test, --reporter=expanded]
+
+  worker:
+    desc: build the program that runs a plugin, into build/worker
+    needs: [get]
+    run: [dart, build, cli, --target, bin/plugin_worker.dart, -o, build/worker]
+
+  example:
+    desc: run the example, where one plugin breaks on purpose
+    needs: [worker]
+    run: [dart, run, example/main.dart]
+
+  ready:
+    desc: check what a release needs, uploading nothing
+    needs: [get]
+    do: ready
+
+  # By hand only, so in no gate: an upload cannot be taken back.
+  publish:
+    desc: publish to pub.dev and tag the version
+    needs: [validate, format, analyze, test, ready]
+    do: publish

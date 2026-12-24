@@ -133,11 +133,13 @@ worker cannot be set from outside.
 ## Working on the package
 
 ```sh
-dart build cli --target bin/plugin_worker.dart -o build/worker
-dart run example/main.dart            # one of the plugins breaks on purpose
-dart run example/main.dart --watch    # reloads as files are edited
-dart test
+dart run tool/xtask.dart quick     # format and analysis, before a commit
+dart run tool/xtask.dart check     # the same and all tests, as on GitHub
+dart run tool/xtask.dart example   # one of the plugins breaks on purpose
+dart run tool/xtask.dart --list    # the rest
+dart run example/main.dart --watch # reloads as files are edited
 ```
 
-Run the commands of `dart` one at a time: they share the files of the build. The
-test files go one after another for the same reason (`dart_test.yaml`).
+This takes Dart 3.12; programs that use the package need 3.10. Run one command
+at a time: they share the files of the build. The test files go one after
+another for the same reason (`dart_test.yaml`).

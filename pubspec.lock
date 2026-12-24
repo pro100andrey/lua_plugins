@@ -433,6 +433,22 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.2.1"
+  xtask:
+    dependency: "direct dev"
+    description:
+      name: xtask
+      sha256: "62ed552397b3e80f59bf5d0aae54301ce6e38315b61ddc1e5b92da32f4a5bbe4"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.6.0"
+  xtask_kit:
+    dependency: "direct dev"
+    description:
+      name: xtask_kit
+      sha256: "3d2bab922a554e47e5def41c62353c6b0adcfc283a8d07afa3be78801c3013ed"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.3.0"
   yaml:
     dependency: transitive
     description:
