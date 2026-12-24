@@ -1,8 +1,9 @@
 version: 1
 entry: tool/xtask.dart
 
-# `quick` before a commit, `check` before a push and on GitHub.
-gates: [quick, check]
+# `quick` before a commit, `check` before a push and on GitHub. `refusal` is for
+# a Windows where no worker can start: GitHub has one.
+gates: [quick, check, refusal]
 
 tasks:
   validate:
@@ -35,6 +36,12 @@ tasks:
     gate: [check]
     needs: [get]
     run: [dart, test, --reporter=expanded]
+
+  hidden-path:
+    desc: test that a worker says why it cannot start on such a Windows
+    gate: [refusal]
+    needs: [get]
+    run: [dart, test, --reporter=expanded, test/hidden_path.dart]
 
   worker:
     desc: build the program that runs a plugin, into build/worker

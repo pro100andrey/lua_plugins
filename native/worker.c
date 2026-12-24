@@ -383,8 +383,8 @@ static int make_readable(HANDLE token, wchar_t *file, wchar_t *bundle) {
 
 /* Whether a program with the token can learn on which drive its file is. Dart
    asks that as it starts and, refused, takes itself for a program without
-   code. Some installations keep AppContainers from the mount manager, which
-   has the answer. */
+   code: dart-lang/sdk#65331. Some installations keep AppContainers from the
+   mount manager, which has the answer. */
 static int can_find_itself(HANDLE token, const wchar_t *file) {
   wchar_t unused[1];
   DWORD error = 0;

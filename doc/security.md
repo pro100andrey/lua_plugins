@@ -75,7 +75,8 @@ This was seen on the machines of GitHub, with Windows Server 2025. Users of
 other programs report it for Windows 11 24H2 and 25H2
 ([microsoft/mxc#1464](https://github.com/microsoft/mxc/issues/1464)). Build
 26300 of Windows 11 does not have it. An application cannot get around it: the
-question is asked before any code of the worker runs.
+question is asked before any code of the worker runs. Dart knows of it:
+[dart-lang/sdk#65331](https://github.com/dart-lang/sdk/issues/65331).
 
 For a machine that runs tests, an administrator can open the mount manager until
 Windows restarts:
